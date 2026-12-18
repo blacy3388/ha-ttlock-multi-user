@@ -111,20 +111,20 @@
     "step": {
       "init": {
         "title": "TTLock BLE+USERS+MULTILOCK",
-        "description": "Add a keypad user, verify a lock connection, or change settings.",
+        "description": "What do you want to do? You can also use the \"TTLock Users\" shortcut in the sidebar for adding and managing users. No admin passcode to enter anywhere here.",
         "menu_options": {
-          "add_user": "Add new user",
-          "verify_connection": "Verify connection",
-          "settings": "Settings"
+          "add_user": "Add new user — create a keypad PIN on a lock",
+          "verify_connection": "Verify connection — test Bluetooth + admin for a lock",
+          "settings": "Settings — connection options for this entry"
         }
       },
       "add_user": {
         "title": "Add new user",
-        "description": "Add a named PIN user to a lock. The PIN is sent to the lock over Bluetooth and is not stored in these options. {error}",
+        "description": "Create a named keypad PIN user on a lock. The PIN you type is the NEW user's PIN (not your admin passcode — that is never typed here). It is sent to the lock over Bluetooth and is not stored in these options. {error}",
         "data": {
           "lock_mac": "Lock",
-          "name": "Name",
-          "pin": "PIN (4-9 digits)",
+          "name": "User name",
+          "pin": "New user's PIN (4-9 digits)",
           "access_type": "Access type",
           "start": "Start (temporary only)",
           "end": "End (temporary only)"
@@ -132,14 +132,14 @@
       },
       "verify_connection": {
         "title": "Verify connection",
-        "description": "Check Bluetooth reachability and admin authorisation for a lock, and refresh its managed users. {error}",
+        "description": "Test that Home Assistant can reach the lock over Bluetooth with admin rights, and refresh its user list. If this fails, it is usually Bluetooth range — wake the lock or move a Bluetooth proxy closer; do not change any passcode. {error}",
         "data": {
           "lock_mac": "Lock"
         }
       },
       "settings": {
         "title": "Settings",
-        "description": "Behaviour for this entry.",
+        "description": "Connection behaviour for this entry. You do not need this for adding users.",
         "data": {
           "permanent_connection": "Permanent connection"
         },

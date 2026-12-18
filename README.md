@@ -22,14 +22,20 @@ Unofficial: not affiliated with TTLock / Sciener.
 
 ## User management
 
-Inside the app: **Settings → Devices & services →
-TTLock BLE+USERS+MULTILOCK → Configure** gives you:
+Easiest: the **TTLock Users** shortcut in the Home Assistant sidebar
+(admin only) opens a page for adding/managing users and locks: pick a
+lock, **Verify connection** if Bluetooth is weak, add a user (name +
+new user's PIN, permanent or temporary), see/delete users on the lock.
+No admin passcode to enter anywhere — the PIN you type is the new
+user's PIN. If the sidebar item does not appear after updating,
+reopen/refresh the app.
 
-- **Add new user** — lock selector, name, PIN (4-9 digits) and
-  permanent/temporary access fields;
-- **Verify connection** — pick a lock and check Bluetooth reachability
-  + admin authorisation, refreshing its managed users;
-- **Settings** — the entry options (permanent connection).
+The same fields are also under **Settings → Devices & services →
+TTLock BLE+USERS+MULTILOCK → Configure**:
+
+- **Add new user — create a keypad PIN on a lock**;
+- **Verify connection — test Bluetooth + admin for a lock**;
+- **Settings — connection options for this entry**.
 
 The same operations are also available as services:
 

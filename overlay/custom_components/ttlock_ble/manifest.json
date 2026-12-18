@@ -12,7 +12,8 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "bluetooth"
+    "bluetooth",
+    "frontend"
   ],
   "documentation": "https://github.com/blacy3388/ha-ttlock-multi-user",
   "iot_class": "local_push",
@@ -20,5 +21,5 @@
   "requirements": [
     "ttlock-ble==0.3.7"
   ],
-  "version": "3.16.0"
+  "version": "3.17.0"
 }

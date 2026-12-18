@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from homeassistant.const import Platform
@@ -50,6 +51,60 @@ if TYPE_CHECKING:
         TtlockBleConfigEntry,
         TtlockBleStoredKey,
     )
+
+# Sidebar shortcut: "TTLock Users" page for adding/managing keypad
+# users and locks, so it is not buried under Settings -> Configure.
+PANEL_URL_PATH = "ttlock-users"
+PANEL_TITLE = "TTLock Users"
+PANEL_ICON = "mdi:account-key"
+_FRONTEND_URL = "/ttlock_ble_frontend"
+_PANEL_REGISTERED = f"{DOMAIN}_panel_registered"
+
+
+async def _async_register_panel(hass: HomeAssistant) -> None:
+    """Register the sidebar panel + its JS once; never break setup."""
+    if hass.data.get(_PANEL_REGISTERED):
+        return
+    hass.data[_PANEL_REGISTERED] = True
+    try:
+        from homeassistant.components import frontend
+        from homeassistant.components.http import StaticPathConfig
+
+        await hass.http.async_register_static_paths(
+            [
+                StaticPathConfig(
+                    f"{_FRONTEND_URL}/ttlock-users-panel.js",
+                    str(Path(__file__).parent / "ttlock-users-panel.js"),
+                    cache_headers=False,
+                )
+            ]
+        )
+        frontend.async_register_built_in_panel(
+            hass,
+            "custom",
+            sidebar_title=PANEL_TITLE,
+            sidebar_icon=PANEL_ICON,
+            frontend_url_path=PANEL_URL_PATH,
+            config={
+                "_panel_custom": {
+                    "name": "ttlock-users-panel",
+                    "module_url": f"{_FRONTEND_URL}/ttlock-users-panel.js?v=3.17.0",
+                    "embed_iframe": False,
+                    "trust_external": False,
+                }
+            },
+            require_admin=True,
+        )
+        LOGGER.info("Registered sidebar panel %r at /%s", PANEL_TITLE, PANEL_URL_PATH)
+    except Exception:  # noqa: BLE001 - panel is a shortcut, locks matter more
+        LOGGER.exception("Could not register TTLock Users sidebar panel")
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG001
+    """Register the sidebar panel when the integration loads."""
+    await _async_register_panel(hass)
+    return True
+
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -112,6 +167,7 @@ async def async_setup_entry(
 ) -> bool:
     """Set up TTLock BLE from a config entry."""
     config = cast("TtlockBleConfigData", entry.data)
+    await _async_register_panel(hass)
     _async_prune_stale_devices(hass, entry, config)
     # Merged user management: adopt ttlock_user_manager config if present.
     user_manager_config = await async_migrate_user_manager(hass, entry)
