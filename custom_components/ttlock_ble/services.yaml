@@ -1,6 +1,6 @@
 add_user:
   name: Add TTLock user
-  description: Create a named keypad PIN directly on the configured TTLock over BLE.
+  description: Create a named keypad PIN directly on the configured TTLock over BLE. Expired PINs are cleaned up first and a dummy/inactive slot is reused when available. Response data reports the slot used.
   fields:
     lock_mac:
       name: Lock MAC
@@ -62,7 +62,7 @@ add_user:
 
 delete_user:
   name: Delete TTLock user
-  description: Revoke one PIN created by this manager.
+  description: Revoke one PIN created by this manager. If the lock refuses the delete, the PIN is overwritten with a random 9-digit dummy PIN nobody knows; a dummy/inactive user stays in the same slot; the dummy PIN is discarded (never stored/shown) and the next user reuses the slot number with a new PIN, while the dummy entry remains on the lock; if the lock is unreachable it stays pending cleanup and is retried automatically. Response data says which happened.
   fields:
     lock_mac:
       name: Lock MAC
@@ -89,7 +89,7 @@ delete_user:
 
 refresh_users:
   name: Refresh TTLock users
-  description: Read the lock's visible passcode list and verify managed users.
+  description: Clean up expired PINs (delete, or overwrite with a random 9-digit dummy PIN if the lock refuses), then read the lock's visible passcode list and verify managed users.
   fields:
     lock_mac:
       name: Lock MAC
@@ -111,7 +111,7 @@ refresh_users:
 
 delete_all_managed_users:
   name: Delete all managed TTLock users
-  description: Delete only users created by this manager. Unknown/app-created PINs are not intentionally wiped.
+  description: Delete only users created by this manager (overwriting with a random 9-digit dummy PIN where the lock refuses a delete). Unknown/app-created PINs are not intentionally wiped.
   fields:
     lock_mac:
       name: Lock MAC

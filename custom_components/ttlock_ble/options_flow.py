@@ -188,7 +188,7 @@ class TtlockBleOptionsFlow(OptionsFlow):
                         reason="verify_success",
                         description_placeholders={
                             "lock": manager.lock_alias(),
-                            "users": str(len(manager.public_users())),
+                            "users": str(manager.active_count()),
                             "passcodes": str(passcodes),
                             "admin_source": manager.admin_source(),
                         },

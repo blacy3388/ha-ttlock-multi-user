@@ -30,6 +30,25 @@ No admin passcode to enter anywhere — the PIN you type is the new
 user's PIN. If the sidebar item does not appear after updating,
 reopen/refresh the app.
 
+Expired temporary PINs are cleaned up automatically (every 15
+minutes, on refresh, and before adding a user): deleted properly
+where the lock allows it, otherwise overwritten in place with a
+random 9-digit dummy PIN nobody knows — a dummy/inactive user stays
+in the same slot. The dummy PIN is discarded as soon as it is
+written: never stored, logged, or shown; the next guest reuses the
+slot number with a new PIN as a new lock entry. The same fallback
+applies when deleting a permanent user. Tradeoff: each refused
+delete leaves one dummy entry on the lock (unknown PIN, cannot be
+reclaimed) using a passcode place (firmware holds ~150), so a lock
+that always refuses deletes will eventually fill up. A future
+option is storing the dummy PIN encrypted (AES-GCM/Fernet, key in
+the HA config entry/secrets, never in the same store) to allow
+modifying/deleting the dummy entry itself; discard is preferred.
+If the lock is out of Bluetooth range the PIN shows as *pending
+cleanup* and is retried automatically. The sensor counts active
+users only; expired/pending/dummy entries are in its
+attributes and under "Expired & inactive" in the panel.
+
 The same fields are also under **Settings → Devices & services →
 TTLock BLE+USERS+MULTILOCK → Configure**:
 
@@ -48,9 +67,9 @@ Every lock whose key is an admin key carrying its admin passcode gets:
 | Service | Purpose |
 |---|---|
 | `ttlock_ble.add_user` | Add a named permanent/temporary PIN user |
-| `ttlock_ble.delete_user` | Revoke one managed user |
+| `ttlock_ble.delete_user` | Revoke one managed user (overwrites with a random 9-digit dummy PIN if the lock refuses the delete; response data says which) |
 | `ttlock_ble.delete_all_managed_users` | Revoke all managed users on a lock |
-| `ttlock_ble.refresh_users` | Read the lock's passcode list and verify users |
+| `ttlock_ble.refresh_users` | Clean up expired PINs, then read the lock's passcode list and verify users |
 | `ttlock_ble.test_admin` | Test BLE + admin authorization |
 
 Target a lock with `lock_mac`, `entity_id` (lock or managed-users

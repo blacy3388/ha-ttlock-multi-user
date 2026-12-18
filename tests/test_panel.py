@@ -11,12 +11,13 @@ js = (root/"custom_components/ttlock_ble/ttlock-users-panel.js").read_text()
 www = (root/"www/ttlock-user-manager-card.js").read_text()
 assert js == www
 for needle in ["ttlock-users-panel", "TTLock Users & Locks", "Verify connection",
-               "no passcode to enter", "New user's PIN", "Users on this lock", "um-show-pin", "Show PIN", "Hide PIN"]:
+               "no passcode to enter", "New user's PIN", "Users on this lock", "um-show-pin", "Show PIN", "Hide PIN", "Expired &amp; inactive",
+               "pending cleanup", "dummy/inactive (dummy PIN set), slot reusable", "slots", "um-toggle-inactive"]:
     assert needle in js, needle
 assert "Test BLE + admin" not in js
 assert "Admin Passcode configured" not in js
 man = json.loads((root/"custom_components/ttlock_ble/manifest.json").read_text())
-assert man["version"] == "3.17.0" and "frontend" in man["dependencies"]
+assert man["version"] == "3.18.0" and "frontend" in man["dependencies"]
 en = json.loads((root/"custom_components/ttlock_ble/translations/en.json").read_text())
 menu = en["options"]["step"]["init"]["menu_options"]
 assert "create a keypad PIN" in menu["add_user"]

@@ -6,10 +6,35 @@ its own; a None passcode list is a failure, never an empty success;
 PINs/passcodes are never logged or exposed. Adds stable numeric
 slots for SREX. Store key unchanged so existing managed users carry
 over without touching .storage.
+
+Expiry cleanup (3.18.0): an expired temporary PIN stays on the lock
+until removed, so cleanup deletes it properly; if the lock refuses
+the delete, the same entry is overwritten with a crypto-random
+9-digit dummy PIN (TTLock maximum length, never the old PIN or a
+trivial value). Applies to temporary and permanent PINs alike.
+Manual delete uses the same delete-then-dummy fallback. If neither
+works the record stays pending_cleanup and is retried periodically,
+on refresh, and before adding a user.
+
+Dummy PIN security: the dummy PIN is discarded as soon as it is
+written to the lock — never stored plain (record pin field cleared,
+only slot/status remain), never logged even at debug (logs say
+"dummy PIN set" masked, with the slot), never shown/returned. The
+next guest reuses the slot NUMBER and gets a new PIN as a new lock
+entry; the dummy entry remains on the lock with its unknown random
+PIN. Capacity tradeoff: every refused delete leaves one dummy entry
+consuming a passcode place on the lock (firmware holds ~150) that
+can never be reclaimed, so a lock that always refuses deletes will
+eventually fill up. Future option if that bites: store the dummy
+PIN encrypted (AES-GCM/Fernet) with the key in the HA config entry
+or secrets — never in the same store file — which would allow
+modify/delete reuse of the dummy entry itself. Not implemented;
+discard is preferred.
 """
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 import logging
@@ -31,6 +56,19 @@ from .const import (
     USER_MANAGER_VERSION,
 )
 from .key_privileges import can_administer
+from .user_expiry import (
+    CLEANUP_PENDING,
+    CLEANUP_RANDOMIZED,
+    STATUS_ACTIVE,
+    choose_reusable,
+    generate_random_pin,
+    is_expired,
+    is_not_exist_error,
+    is_randomized,
+    needs_cleanup,
+    record_status,
+    status_counts as _status_counts,
+)
 from .user_slots import allocate_slot, backfill_slots, used_slots
 from .user_store import async_get_managed_users_store
 
@@ -63,6 +101,10 @@ class TTLockUserManager:
         # clobber each other's records.
         self._shared = async_get_managed_users_store(hass)
         self._last_error: str | None = None
+        # Serialises cleanup passes (periodic vs refresh vs add) so a
+        # record is never deleted/randomised twice concurrently.
+        self._cleanup_lock = asyncio.Lock()
+        self._last_cleanup: dict[str, Any] | None = None
 
     @property
     def _data(self) -> dict[str, Any]:
@@ -72,7 +114,14 @@ class TTLockUserManager:
         await self._shared.async_load()
         # Stable numeric slots (SREX user_id); additive, rollback-safe.
         async with self._shared.lock:
-            if backfill_slots(self._data["users"].get(self.lock_mac, [])):
+            changed = backfill_slots(self._data["users"].get(self.lock_mac, []))
+            # Dummy PINs are never stored plain: scrub any dummy
+            # record that still carries one (slot/status only remain).
+            for record in self._records():
+                if is_randomized(record) and record.get("pin"):
+                    record["pin"] = ""
+                    changed = True
+            if changed:
                 await self._shared.async_save_locked()
 
     def connection_loaded(self) -> bool:
@@ -96,11 +145,24 @@ class TTLockUserManager:
             return "key"
         return "manual" if self._admin_passcode else "missing"
 
+    def _records(self) -> list[dict[str, Any]]:
+        return self._data["users"].get(self.lock_mac, [])
+
+    @staticmethod
+    def _now() -> datetime:
+        return dt_util.now()
+
     def public_users(self) -> list[dict[str, Any]]:
+        now = self._now()
         result: list[dict[str, Any]] = []
-        for record in self._data["users"].get(self.lock_mac, []):
+        for record in self._records():
+            status = record_status(record, now)
             pin = str(record.get("pin", ""))
-            masked = ("•" * max(0, len(pin) - 2) + pin[-2:]) if pin else ""
+            # Expired/pending/randomized PINs are never shown, not even
+            # masked: a randomized PIN must stay unknown to everyone.
+            masked = ""
+            if status == STATUS_ACTIVE and pin:
+                masked = "•" * max(0, len(pin) - 2) + pin[-2:]
             result.append(
                 {
                     "id": record["id"],
@@ -110,11 +172,29 @@ class TTLockUserManager:
                     "start": record.get("start"),
                     "end": record.get("end"),
                     "pin_masked": masked,
+                    "status": status,
+                    "expired": is_expired(record, now),
+                    "pending_cleanup": status == "pending_cleanup",
+                    "randomized": is_randomized(record),
+                    "dummy": is_randomized(record),
+                    "cleanup_state": record.get("cleanup_state"),
+                    "cleanup_attempts": record.get("cleanup_attempts", 0),
+                    "last_cleanup_attempt": record.get("last_cleanup_attempt"),
                     "verified": record.get("verified"),
                     "created_at": record.get("created_at"),
                 }
             )
         return result
+
+    def status_counts(self) -> dict[str, Any]:
+        """Active/expired/pending/randomized counts + slots in use."""
+        return _status_counts(self._records(), self._now())
+
+    def active_count(self) -> int:
+        return self.status_counts()[STATUS_ACTIVE]
+
+    def last_cleanup(self) -> dict[str, Any] | None:
+        return self._last_cleanup
 
     def last_refresh(self) -> str | None:
         return self._data["last_refresh"].get(self.lock_mac)
@@ -141,6 +221,238 @@ class TTLockUserManager:
         await self._notify()
         return len(entries)
 
+    @staticmethod
+    def _pwd_type(access_type: str | None) -> KeyboardPwdType:
+        return (
+            KeyboardPwdType.PERIOD
+            if access_type == ACCESS_TEMPORARY
+            else KeyboardPwdType.PERMANENT
+        )
+
+    async def _async_remove_record(self, record: dict[str, Any]) -> None:
+        async with self._shared.lock:
+            if record in self._records():
+                self._data["users"][self.lock_mac].remove(record)
+            await self._shared.async_save_locked()
+
+    async def _async_delete_or_randomize(
+        self, record: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Delete a record's PIN properly, else dummy it in place.
+
+        Returns {"outcome": "deleted"|"randomized"|"pending",
+        "message": str}. The dummy PIN is discarded as soon as it is
+        written to the lock: never stored (the record's pin field is
+        cleared), never logged (not even at debug), never returned
+        or shown. Only slot/status remain, so the dummy entry can
+        never be modified/deleted later — see module docstring for
+        the capacity tradeoff and the future encryption option.
+        """
+        name = str(record.get("name") or record.get("id"))
+        if is_randomized(record):
+            # Dummy PIN was discarded: the entry cannot be deleted.
+            # Forgetting the record frees the slot number; the dummy
+            # entry stays on the lock with its unknown random PIN.
+            slot = record.get("slot")
+            await self._async_remove_record(record)
+            return {
+                "outcome": "randomized",
+                "message": (
+                    f"{name}: dummy/inactive user forgotten; slot {slot} "
+                    "is free to reuse. The dummy entry itself stays on "
+                    "the lock with its unknown random PIN (discarded, "
+                    "never stored), so it cannot be removed and still "
+                    "uses one passcode place on the lock."
+                ),
+            }
+        try:
+            await self._call_client(
+                self._connection(),
+                "delete_passcode",
+                str(record["pin"]),
+                pwd_type=self._pwd_type(record.get("access_type")),
+            )
+        except HomeAssistantError as delete_exc:
+            if is_not_exist_error(str(delete_exc)):
+                # Already gone from the lock: that is the goal state.
+                await self._async_remove_record(record)
+                return {
+                    "outcome": "deleted",
+                    "message": f"{name}: PIN was already gone from the lock.",
+                }
+            existing = {str(r.get("pin")) for r in self._records()}
+            random_pin = generate_random_pin(existing)
+            try:
+                await self._call_client(
+                    self._connection(),
+                    "modify_passcode",
+                    str(record["pin"]),
+                    new_code=random_pin,
+                    validity=None,
+                )
+            except HomeAssistantError as modify_exc:
+                if is_not_exist_error(str(modify_exc)):
+                    await self._async_remove_record(record)
+                    return {
+                        "outcome": "deleted",
+                        "message": f"{name}: PIN was already gone from the lock.",
+                    }
+                async with self._shared.lock:
+                    record["cleanup_state"] = CLEANUP_PENDING
+                    record["status"] = "pending_cleanup"
+                    record["cleanup_attempts"] = (
+                        int(record.get("cleanup_attempts") or 0) + 1
+                    )
+                    record["last_cleanup_attempt"] = dt_util.now().isoformat(
+                        timespec="seconds"
+                    )
+                    record["cleanup_error"] = str(modify_exc)
+                    await self._shared.async_save_locked()
+                return {
+                    "outcome": "pending",
+                    "message": (
+                        f"{name}: could not delete or randomise the PIN yet "
+                        f"({modify_exc}); pending cleanup, will retry "
+                        "automatically when the lock is reachable."
+                    ),
+                }
+            # Dummy PIN written to the lock: discard it now. It is
+            # never stored plain (pin field cleared), logged, shown,
+            # or returned; only slot/status remain on the record.
+            del random_pin
+            async with self._shared.lock:
+                record["pin"] = ""
+                record["randomized"] = True
+                record["cleanup_state"] = CLEANUP_RANDOMIZED
+                record["status"] = CLEANUP_RANDOMIZED
+                record["randomized_at"] = dt_util.now().isoformat(
+                    timespec="seconds"
+                )
+                record["cleanup_attempts"] = (
+                    int(record.get("cleanup_attempts") or 0) + 1
+                )
+                record["last_cleanup_attempt"] = record["randomized_at"]
+                record["cleanup_error"] = None
+                record["verified"] = None
+                await self._shared.async_save_locked()
+            # Masked only: slot + "dummy PIN set", never the PIN.
+            _LOGGER.info(
+                "TTLock cleanup: delete refused for %s on %s; dummy "
+                "PIN set (•••••••••) in slot %s, dummy/inactive, "
+                "slot number kept for reuse",
+                name,
+                self.lock_mac,
+                record.get("slot"),
+            )
+            return {
+                "outcome": "randomized",
+                "message": (
+                    f"{name}: lock refused the delete, so the PIN was "
+                    "overwritten with a random 9-digit dummy PIN that "
+                    "nobody knows (discarded, never stored). The old "
+                    "PIN no longer works; a dummy/inactive user stays "
+                    "in the same slot and its slot number will be "
+                    "reused for the next user."
+                ),
+            }
+        await self._async_remove_record(record)
+        return {"outcome": "deleted", "message": f"{name}: PIN deleted from the lock."}
+
+    async def async_cleanup_expired(
+        self, now: datetime | None = None
+    ) -> dict[str, Any]:
+        """Remove/randomise every expired or delete-requested PIN.
+
+        Called periodically (15 min), on refresh, and before adding a
+        user. Per-record BLE failures never raise: the record stays
+        pending_cleanup and the next pass retries it.
+        """
+        now = now or self._now()
+        async with self._cleanup_lock:
+            candidates = [r for r in self._records() if needs_cleanup(r, now)]
+            summary: dict[str, Any] = {
+                "checked": len(self._records()),
+                "expired": sum(1 for r in candidates if is_expired(r, now)),
+                "deleted": 0,
+                "randomized": 0,
+                "pending": 0,
+                "pending_names": [],
+                "messages": [],
+            }
+            for record in candidates:
+                if record not in self._records():
+                    continue
+                result = await self._async_delete_or_randomize(record)
+                summary[result["outcome"]] += 1
+                summary["messages"].append(result["message"])
+                if result["outcome"] == "pending":
+                    summary["pending_names"].append(
+                        str(record.get("name") or record.get("id"))
+                    )
+            self._last_cleanup = summary
+            if candidates:
+                if summary["pending"]:
+                    self._last_error = (
+                        f"{summary['pending']} PIN(s) pending cleanup "
+                        f"({', '.join(summary['pending_names'])}): could not "
+                        "be deleted or randomised yet, usually Bluetooth "
+                        "range. Retrying automatically every 15 minutes, "
+                        "on refresh, and before adding a user."
+                    )
+                else:
+                    self._last_error = None
+                _LOGGER.info(
+                    "TTLock expiry cleanup on %s: %d deleted, %d "
+                    "randomised, %d pending",
+                    self.lock_mac,
+                    summary["deleted"],
+                    summary["randomized"],
+                    summary["pending"],
+                )
+                await self._notify()
+            return summary
+
+    async def _async_provision_pin(
+        self,
+        *,
+        pin: str,
+        access_type: str,
+        pwd_type: KeyboardPwdType,
+        start_wire: str,
+        end_wire: str,
+    ) -> dict[str, Any]:
+        """Put `pin` on the lock as a new entry, reusing a dummy slot.
+
+        A dummy PIN is discarded after it is written (never stored),
+        so the dummy entry itself can never be modified or deleted:
+        it stays on the lock with its unknown random PIN, and only
+        its slot NUMBER is reused here. The dummy record is removed
+        by the caller only after the add succeeds, so a failed add
+        keeps the slot tracking intact.
+        Returns {"reused_slot", "dummy_record", "note"}.
+        """
+        candidate = choose_reusable(self._records(), access_type)
+        await self._call_client(
+            self._connection(),
+            "add_passcode",
+            pin,
+            pwd_type=pwd_type,
+            start_date=start_wire,
+            end_date=end_wire,
+        )
+        if candidate is None:
+            return {"reused_slot": None, "dummy_record": None, "note": None}
+        return {
+            "reused_slot": candidate.get("slot"),
+            "dummy_record": candidate,
+            "note": (
+                f"Reused slot {candidate.get('slot')} number; the dummy "
+                "entry stays on the lock with its unknown random PIN "
+                "(discarded, never stored), so it cannot be removed "
+                "and still uses one passcode place on the lock."
+            ),
+        }
+
     async def async_add_user(
         self,
         *,
@@ -159,8 +471,6 @@ class TTLockUserManager:
             raise HomeAssistantError("PIN must contain 4 to 9 digits")
         if access_type not in {ACCESS_PERMANENT, ACCESS_TEMPORARY}:
             raise HomeAssistantError("Access type must be permanent or temporary")
-        if any(str(item.get("pin")) == pin for item in self._data["users"].get(self.lock_mac, [])):
-            raise HomeAssistantError("That PIN is already managed for this lock")
 
         pwd_type = KeyboardPwdType.PERMANENT
         start_wire = "0001311400"
@@ -175,22 +485,36 @@ class TTLockUserManager:
             end_dt = self._parse_lock_local_datetime(end, "end")
             if end_dt <= start_dt:
                 raise HomeAssistantError("End time must be after start time")
+            if end_dt <= dt_util.now().replace(tzinfo=None):
+                raise HomeAssistantError(
+                    "End time is already in the past; the PIN would be "
+                    "expired immediately"
+                )
             pwd_type = KeyboardPwdType.PERIOD
             start_wire = start_dt.strftime("%y%m%d%H%M")
             end_wire = end_dt.strftime("%y%m%d%H%M")
             start_iso = start_dt.isoformat(timespec="minutes")
             end_iso = end_dt.isoformat(timespec="minutes")
 
-        connection = self._connection()
-        await self._call_client(
-            connection,
-            "add_passcode",
-            pin,
+        # Clean up expired PINs first: frees/randomises slots (the
+        # randomised entry is then reused below) and lets a guest PIN
+        # equal to an expired one be reissued once it is gone.
+        cleanup = await self.async_cleanup_expired()
+        if any(
+            str(item.get("pin")) == pin and not is_randomized(item)
+            for item in self._records()
+        ):
+            raise HomeAssistantError("That PIN is already managed for this lock")
+        provision = await self._async_provision_pin(
+            pin=pin,
+            access_type=access_type,
             pwd_type=pwd_type,
-            start_date=start_wire,
-            end_date=end_wire,
+            start_wire=start_wire,
+            end_wire=end_wire,
         )
 
+        if provision["dummy_record"] is not None:
+            await self._async_remove_record(provision["dummy_record"])
         record = {
             "id": uuid4().hex[:12],
             "slot": None,  # allocated under the store lock below
@@ -201,77 +525,120 @@ class TTLockUserManager:
             "end": end_iso,
             "verified": True,
             "created_at": dt_util.now().isoformat(timespec="seconds"),
+            "status": STATUS_ACTIVE,
+            "cleanup_state": None,
+            "randomized": False,
+            "delete_requested": False,
         }
         async with self._shared.lock:
             record["slot"] = allocate_slot(
-                used_slots(self._data["users"].get(self.lock_mac, [])), slot
+                used_slots(self._records()),
+                slot if slot is not None else provision["reused_slot"],
             )
             self._data["users"].setdefault(self.lock_mac, []).append(record)
             self._last_error = None
             await self._shared.async_save_locked()
         await self._notify()
-        return {k: v for k, v in record.items() if k != "pin"}
+        result = {k: v for k, v in record.items() if k != "pin"}
+        result["reused_slot"] = provision["reused_slot"]
+        result["warning"] = provision["note"]
+        result["cleanup"] = cleanup
+        result["message"] = (
+            f"User added in slot {record['slot']}"
+            + (
+                " (reused randomised slot)."
+                if provision["reused_slot"] is not None
+                and provision["reused_slot"] == record["slot"]
+                else "."
+            )
+            + (f" {provision['note']}" if provision["note"] else "")
+        )
+        return result
 
-    async def async_delete_user(self, *, user_id: str) -> None:
-        users = self._data["users"].get(self.lock_mac, [])
-        record = next((item for item in users if item.get("id") == user_id), None)
+    async def async_delete_user(self, *, user_id: str) -> dict[str, Any]:
+        """Delete one user; randomise in place if the lock refuses.
+
+        Never raises for a refused delete: the return dict (and the
+        service response) says honestly whether the PIN was deleted,
+        randomised (old PIN dead, slot reusable), or is pending
+        cleanup and will be retried automatically.
+        """
+        record = next(
+            (item for item in self._records() if item.get("id") == user_id),
+            None,
+        )
         if record is None:
             raise HomeAssistantError(f"Managed user {user_id!r} was not found")
-
-        pwd_type = (
-            KeyboardPwdType.PERIOD
-            if record.get("access_type") == ACCESS_TEMPORARY
-            else KeyboardPwdType.PERMANENT
-        )
-        await self._call_client(
-            self._connection(),
-            "delete_passcode",
-            str(record["pin"]),
-            pwd_type=pwd_type,
-        )
-        async with self._shared.lock:
-            if record in self._data["users"].get(self.lock_mac, []):
-                self._data["users"][self.lock_mac].remove(record)
-            self._last_error = None
-            await self._shared.async_save_locked()
-        await self._notify()
-
-    async def async_delete_all_managed(self) -> int:
-        users = list(self._data["users"].get(self.lock_mac, []))
-        if not users:
-            return 0
-        deleted = 0
-        failed: list[str] = []
-        connection = self._connection()
-        for record in users:
-            pwd_type = (
-                KeyboardPwdType.PERIOD
-                if record.get("access_type") == ACCESS_TEMPORARY
-                else KeyboardPwdType.PERMANENT
-            )
-            try:
-                await self._call_client(
-                    connection,
-                    "delete_passcode",
-                    str(record["pin"]),
-                    pwd_type=pwd_type,
-                )
-            except HomeAssistantError:
-                failed.append(str(record.get("name") or record.get("id")))
-                continue
+        # Mark intent first: if both delete and randomise fail, the
+        # periodic cleanup keeps retrying even for a permanent PIN.
+        if not is_randomized(record):
             async with self._shared.lock:
-                if record in self._data["users"].get(self.lock_mac, []):
-                    self._data["users"][self.lock_mac].remove(record)
+                record["delete_requested"] = True
                 await self._shared.async_save_locked()
-            deleted += 1
+        result = await self._async_delete_or_randomize(record)
+        outcome = result["outcome"]
+        self._last_error = result["message"] if outcome == "pending" else None
         await self._notify()
-        if failed:
-            raise HomeAssistantError(
-                f"Deleted {deleted} managed user(s), but failed to delete: {', '.join(failed)}"
-            )
-        return deleted
+        return {
+            "user_id": user_id,
+            "name": record.get("name"),
+            "slot": record.get("slot"),
+            "deleted": outcome == "deleted",
+            "randomized": outcome == "randomized",
+            "pending_cleanup": outcome == "pending",
+            "status": outcome if outcome != "pending" else "pending_cleanup",
+            "message": result["message"],
+        }
+
+    async def async_delete_all_managed(self) -> dict[str, Any]:
+        users = list(self._records())
+        summary: dict[str, Any] = {
+            "deleted": 0,
+            "randomized": 0,
+            "pending": 0,
+            "pending_names": [],
+            "messages": [],
+        }
+        if not users:
+            summary["message"] = "No managed users on this lock."
+            return summary
+        for record in users:
+            if record not in self._records():
+                continue
+            if not is_randomized(record):
+                async with self._shared.lock:
+                    record["delete_requested"] = True
+                    await self._shared.async_save_locked()
+            result = await self._async_delete_or_randomize(record)
+            summary[result["outcome"]] += 1
+            summary["messages"].append(result["message"])
+            if result["outcome"] == "pending":
+                summary["pending_names"].append(
+                    str(record.get("name") or record.get("id"))
+                )
+        summary["message"] = (
+            f"Deleted {summary['deleted']}, dummy/inactive "
+            f"{summary['randomized']} (old PINs overwritten with random "
+            f"9-digit dummy PINs, discarded; dummy entries stay on the "
+            f"lock, slot numbers reusable), pending "
+            f"cleanup {summary['pending']}."
+        )
+        self._last_error = (
+            summary["message"]
+            + f" Pending: {', '.join(summary['pending_names'])}; "
+            "retrying automatically."
+            if summary["pending"]
+            else None
+        )
+        await self._notify()
+        if summary["pending"]:
+            raise HomeAssistantError(self._last_error)
+        return summary
 
     async def async_refresh_users(self) -> int:
+        # Expiry cleanup first (delete/randomise expired PINs while we
+        # are talking to the lock), then verify what remains.
+        cleanup = await self.async_cleanup_expired()
         entries = await self._call_client(self._connection(), "get_passcodes")
         if entries is None:
             self._last_error = (
@@ -284,7 +651,10 @@ class TTLockUserManager:
             raise HomeAssistantError(self._last_error)
         flattened = [self._plain_object(item) for item in entries]
         async with self._shared.lock:
-            for record in self._data["users"].get(self.lock_mac, []):
+            for record in self._records():
+                if is_randomized(record):
+                    record["verified"] = None  # dummy PIN discarded
+                    continue
                 pin = str(record.get("pin", ""))
                 record["verified"] = any(
                     self._contains_pin(item, pin) for item in flattened
@@ -292,7 +662,13 @@ class TTLockUserManager:
             self._data["last_refresh"][self.lock_mac] = dt_util.now().isoformat(
                 timespec="seconds"
             )
-            self._last_error = None
+            self._last_error = (
+                f"{cleanup['pending']} PIN(s) pending cleanup "
+                f"({', '.join(cleanup['pending_names'])}); retrying "
+                "automatically."
+                if cleanup["pending"]
+                else None
+            )
             await self._shared.async_save_locked()
         await self._notify()
         return len(entries)
@@ -373,6 +749,12 @@ class TTLockUserManager:
                     )
                 self._inject_admin_passcode(client)
                 func = getattr(client, method, None)
+                if not callable(func) and method == "modify_passcode":
+                    # SDK 0.3.7 has no client.modify_passcode(); the
+                    # modify lives on the passcodes manager.
+                    func = getattr(
+                        getattr(client, "passcodes", None), "modify", None
+                    )
                 if not callable(func):
                     raise HomeAssistantError(
                         f"Installed ttlock-ble SDK does not provide {method}()"

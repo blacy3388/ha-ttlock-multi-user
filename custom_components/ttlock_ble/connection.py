@@ -367,6 +367,26 @@ class TtlockBleConnection:
                 raise TTLockError("Lock is not reachable over Bluetooth")
             await client.delete_passcode(code, **kwargs)
 
+    async def async_modify_passcode(
+        self, code: str, *, new_code: str | None = None, validity=None
+    ) -> None:
+        """Overwrite a keypad passcode in place; raises on failure.
+
+        Wraps SDK ttlock-ble 0.3.7 ``client.passcodes.modify`` (the
+        client itself has no modify_passcode). The entry keeps its
+        type: ``validity`` (a Period) only changes the dates of a
+        dated passcode. Used to randomise an expired/deleted PIN the
+        lock refused to delete, and to reuse that entry/slot for the
+        next guest. Admin-gated; code values are never logged.
+        """
+        async with self._lock:
+            client = await self._async_ensure_connected_locked()
+            if client is None:
+                raise TTLockError("Lock is not reachable over Bluetooth")
+            await client.passcodes.modify(
+                code, new_code=new_code, validity=validity
+            )
+
     async def async_calibrate_time(self, local_time: datetime) -> bool:
         """
         Write `local_time` to the lock's clock. Reports whether it landed.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -15,6 +16,7 @@ from homeassistant.helpers.device_registry import (
 from homeassistant.helpers.device_registry import (
     async_get as async_get_device_registry,
 )
+from homeassistant.helpers.event import async_track_time_interval
 
 from ttlock_ble import VirtualKey
 
@@ -26,6 +28,7 @@ from .const import (
     CONF_ADMIN_PASSCODE,
     CONF_PERMANENT_CONNECTION,
     DOMAIN,
+    EXPIRY_CLEANUP_INTERVAL_MINUTES,
     LOGGER,
 )
 from .key_privileges import can_administer
@@ -88,7 +91,7 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
             config={
                 "_panel_custom": {
                     "name": "ttlock-users-panel",
-                    "module_url": f"{_FRONTEND_URL}/ttlock-users-panel.js?v=3.17.0",
+                    "module_url": f"{_FRONTEND_URL}/ttlock-users-panel.js?v=3.18.0",
                     "embed_iframe": False,
                     "trust_external": False,
                 }
@@ -251,6 +254,31 @@ async def async_setup_entry(
     if user_managers:
         async_register_user_services(hass, entry.entry_id, user_managers)
 
+    # Expiry cleanup per lock: delete expired temporary PINs (or
+    # randomise them in place when the lock refuses the delete) every
+    # 15 minutes; pending cleanup retries on the same pass. No BLE
+    # traffic when nothing is expired/pending. Unload-safe: the
+    # interval unsubscriber and the tasks are tied to this entry.
+    for manager in user_managers.values():
+
+        @callback
+        def _async_periodic_cleanup(
+            _now: datetime, _manager: TTLockUserManager = manager
+        ) -> None:
+            entry.async_create_task(
+                hass,
+                _manager.async_cleanup_expired(),
+                name=f"{DOMAIN}.expiry_cleanup.{_manager.lock_mac}",
+            )
+
+        entry.async_on_unload(
+            async_track_time_interval(
+                hass,
+                _async_periodic_cleanup,
+                timedelta(minutes=EXPIRY_CLEANUP_INTERVAL_MINUTES),
+            )
+        )
+
     entry.runtime_data = TtlockBleData(
         keys=stored_keys,
         virtual_keys=virtual_keys,
@@ -264,6 +292,14 @@ async def async_setup_entry(
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     for unsubscribe in passcode_ledger.async_track_forgetting(virtual_keys):
         entry.async_on_unload(unsubscribe)
+    # One cleanup pass at startup for PINs that expired while HA was
+    # down; a no-op (no BLE) when nothing is expired/pending.
+    for manager in user_managers.values():
+        entry.async_create_task(
+            hass,
+            manager.async_cleanup_expired(),
+            name=f"{DOMAIN}.expiry_cleanup_startup.{manager.lock_mac}",
+        )
     return True
 
 

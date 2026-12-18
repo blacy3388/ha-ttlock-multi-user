@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
 
-from homeassistant.core import ServiceCall, callback
+from homeassistant.core import ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -204,8 +204,12 @@ def async_register_user_services(
     if hass.services.has_service(DOMAIN, SERVICE_ADD_USER):
         return
 
-    async def handle_add_user(call: ServiceCall) -> None:
-        await _resolve(hass, call).async_add_user(
+    # Handlers return response data (SupportsResponse.OPTIONAL) so
+    # callers/panel can show honestly whether a PIN was deleted,
+    # randomised in place, or is pending cleanup. PIN values are
+    # never part of a response.
+    async def handle_add_user(call: ServiceCall) -> dict[str, Any]:
+        return await _resolve(hass, call).async_add_user(
             name=call.data[ATTR_NAME],
             pin=call.data[ATTR_PIN],
             access_type=call.data[ATTR_ACCESS_TYPE],
@@ -214,19 +218,41 @@ def async_register_user_services(
             slot=call.data.get(ATTR_SLOT),
         )
 
-    async def handle_delete_user(call: ServiceCall) -> None:
-        await _resolve(hass, call).async_delete_user(
+    async def handle_delete_user(call: ServiceCall) -> dict[str, Any]:
+        return await _resolve(hass, call).async_delete_user(
             user_id=call.data[ATTR_USER_ID]
         )
 
-    async def handle_refresh(call: ServiceCall) -> None:
-        await _resolve(hass, call).async_refresh_users()
+    async def handle_refresh(call: ServiceCall) -> dict[str, Any]:
+        manager = _resolve(hass, call)
+        passcodes = await manager.async_refresh_users()
+        cleanup = manager.last_cleanup() or {}
+        return {
+            "passcodes": passcodes,
+            "cleanup": cleanup,
+            "message": (
+                "Users refreshed from the lock. "
+                + (
+                    f"Expiry cleanup: {cleanup.get('deleted', 0)} deleted, "
+                    f"{cleanup.get('randomized', 0)} randomised, "
+                    f"{cleanup.get('pending', 0)} pending."
+                    if cleanup.get("deleted")
+                    or cleanup.get("randomized")
+                    or cleanup.get("pending")
+                    else "No expired PINs to clean up."
+                )
+            ),
+        }
 
-    async def handle_delete_all(call: ServiceCall) -> None:
-        await _resolve(hass, call).async_delete_all_managed()
+    async def handle_delete_all(call: ServiceCall) -> dict[str, Any]:
+        return await _resolve(hass, call).async_delete_all_managed()
 
-    async def handle_test_admin(call: ServiceCall) -> None:
-        await _resolve(hass, call).async_test_admin()
+    async def handle_test_admin(call: ServiceCall) -> dict[str, Any]:
+        passcodes = await _resolve(hass, call).async_test_admin()
+        return {
+            "passcodes": passcodes,
+            "message": "Connection verified: Bluetooth and admin OK.",
+        }
 
     handlers = {
         SERVICE_ADD_USER: handle_add_user,
@@ -237,12 +263,20 @@ def async_register_user_services(
     }
     for service, handler in handlers.items():
         hass.services.async_register(
-            DOMAIN, service, handler, schema=_SCHEMAS[service]
+            DOMAIN,
+            service,
+            handler,
+            schema=_SCHEMAS[service],
+            supports_response=SupportsResponse.OPTIONAL,
         )
         # Transition alias under the old domain (see const.py).
         if not hass.services.has_service(LEGACY_SERVICE_DOMAIN, service):
             hass.services.async_register(
-                LEGACY_SERVICE_DOMAIN, service, handler, schema=_SCHEMAS[service]
+                LEGACY_SERVICE_DOMAIN,
+                service,
+                handler,
+                schema=_SCHEMAS[service],
+                supports_response=SupportsResponse.OPTIONAL,
             )
 
 

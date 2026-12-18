@@ -35,7 +35,9 @@ class TtlockBleManagedUsersSensor(SensorEntity):
 
     @property
     def native_value(self) -> int:
-        return len(self._manager.public_users())
+        # Active users only: expired/pending/randomized entries are
+        # inactive and reported in the attributes below.
+        return self._manager.active_count()
 
     @property
     def available(self) -> bool:
@@ -43,6 +45,7 @@ class TtlockBleManagedUsersSensor(SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        counts = self._manager.status_counts()
         return {
             "ttlock_user_manager": True,  # card/SREX discovery compat
             "lock_mac": self._manager.lock_mac,
@@ -51,6 +54,15 @@ class TtlockBleManagedUsersSensor(SensorEntity):
             "admin_source": self._manager.admin_source(),
             "connection_loaded": self._manager.connection_loaded(),
             "users": self._manager.public_users(),
+            "active_count": counts["active"],
+            "expired_count": counts["expired"],
+            "pending_cleanup_count": counts["pending_cleanup"],
+            "randomized_count": counts["randomized"],
+            "dummy_count": counts["randomized"],
+            "total_managed": counts["total"],
+            "slots_used": counts["slots_used"],
+            "slots_used_count": len(counts["slots_used"]),
+            "last_cleanup": self._manager.last_cleanup(),
             "last_refresh": self._manager.last_refresh(),
             "last_error": self._manager.last_error(),
             "manager_version": self._manager.version,

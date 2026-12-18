@@ -64,4 +64,8 @@ SIGNAL_USERS_UPDATED = f"{DOMAIN}_users_updated"
 # a Store migration, if ever.
 STORAGE_KEY = "ttlock_user_manager.users"
 STORAGE_VERSION = 1
-USER_MANAGER_VERSION = "0.3.0-multilock"
+USER_MANAGER_VERSION = "3.18.0"
+# Expired temporary PINs are deleted (or randomised in place when the
+# lock refuses the delete) on this interval per lock, plus on refresh
+# and before adding a user. Pending cleanup retries on the same pass.
+EXPIRY_CLEANUP_INTERVAL_MINUTES = 15

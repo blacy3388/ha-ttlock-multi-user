@@ -5,6 +5,7 @@ class TTLockUserManagerCard extends HTMLElement {
     // every state change, and re-rendering used to wipe typed input.
     this._form = { name: "", pin: "", type: "permanent", start: "", end: "" };
     this._showPin = false;
+    this._showInactive = false;
     this._lastStateKey = null;
     this._selectedMac = null;
   }
@@ -88,27 +89,53 @@ class TTLockUserManagerCard extends HTMLElement {
       batt && batt !== "unknown" && batt !== "unavailable" ? `Battery: ${batt}%` : null,
     ].filter(Boolean).join(" · ");
 
-    const rows = users.map(u => {
+    // Status comes from the manager; also derive expiry locally so a
+    // just-expired PIN shows inactive before the next cleanup pass.
+    const nowMs = Date.now();
+    const statusOf = (u) => {
+      if (u.status && u.status !== "active") return u.status;
+      if (u.access_type === "temporary" && u.end && Date.parse(u.end) <= nowMs) return "expired";
+      return "active";
+    };
+    const statusLabel = (u) => {
+      const st = statusOf(u);
+      if (st === "randomized") return u.access_type === "temporary" ? "Expired — dummy/inactive (dummy PIN set), slot reusable" : "Dummy/inactive (dummy PIN set), slot reusable";
+      if (st === "pending_cleanup") return "Pending cleanup — will retry automatically";
+      if (st === "expired") return "Expired — pending cleanup";
+      return "Active";
+    };
+    const activeUsers = users.filter(u => statusOf(u) === "active");
+    const inactiveUsers = users.filter(u => statusOf(u) !== "active");
+    const pendingCount = inactiveUsers.filter(u => ["expired","pending_cleanup"].includes(statusOf(u))).length;
+    const slotsUsed = Array.isArray(a.slots_used) ? a.slots_used.length : users.length;
+    const rowFor = (u) => {
+      const st = statusOf(u);
       const period = u.access_type === "temporary"
         ? `<div class="small">${this._esc(u.start || "")} → ${this._esc(u.end || "")}</div>`
         : `<div class="small">Permanent</div>`;
-      const verified = u.verified === true ? "✓ verified" : (u.verified === false ? "⚠ not found" : "not checked");
-      return `<div class="user-row"><div class="grow"><div class="name">${this._esc(u.name)}</div><div class="small">${this._esc(u.pin_masked)} · ${this._esc(verified)}</div>${period}</div><button class="danger del" data-id="${this._esc(u.id)}" data-name="${this._esc(u.name)}">Delete</button></div>`;
-    }).join("");
+      const verified = st === "randomized" ? "dummy PIN set (unknown, not stored)" : (u.verified === true ? "✓ verified" : (u.verified === false ? "⚠ not found" : "not checked"));
+      const pinBit = st === "active" && u.pin_masked ? `${this._esc(u.pin_masked)} · ` : "";
+      const slotBit = u.slot ? `Slot ${this._esc(u.slot)} · ` : "";
+      const delLabel = st === "randomized" ? "Forget dummy" : (st === "active" ? "Delete" : "Delete now");
+      return `<div class="user-row"><div class="grow"><div class="name">${this._esc(u.name)}</div><div class="small">${slotBit}${this._esc(statusLabel(u))}</div><div class="small">${pinBit}${this._esc(verified)}</div>${period}</div><button class="danger del" data-id="${this._esc(u.id)}" data-name="${this._esc(u.name)}">${delLabel}</button></div>`;
+    };
+    const rows = activeUsers.map(rowFor).join("");
+    const inactiveRows = inactiveUsers.map(rowFor).join("");
 
     this.innerHTML = `<ha-card><style>
       .wrap{padding:16px}.title{font-size:22px;font-weight:600;margin-bottom:4px}.sub{opacity:.7;margin-bottom:14px}.ok,.warning,.error{padding:10px 12px;border-radius:10px;margin:10px 0}.ok{background:rgba(76,175,80,.15)}.warning{background:rgba(255,152,0,.15)}.error{background:rgba(244,67,54,.15)}
       .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.full{grid-column:1/-1}label{display:block;font-size:12px;opacity:.75;margin:4px 0}input,select{box-sizing:border-box;width:100%;padding:10px;border-radius:9px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)}button{border:0;border-radius:9px;padding:10px 14px;cursor:pointer;background:var(--primary-color);color:var(--text-primary-color,#fff)}button:disabled{opacity:.45;cursor:not-allowed}button.secondary{background:var(--secondary-background-color);color:var(--primary-text-color)}button.danger{background:var(--error-color,#db4437);color:#fff}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.user-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--divider-color)}.grow{flex:1;min-width:0}.name{font-weight:600}.small{font-size:12px;opacity:.72;margin-top:3px}.section{font-size:16px;font-weight:600;margin-top:18px;margin-bottom:6px}.msg{margin-top:10px;font-size:13px}.hidden{display:none}.pad{padding:16px}
     </style><div class="wrap">
       <div class="title">${this._esc(this.config.title || "TTLock Users & Locks")}</div>
-      <div class="sub">${this._esc(lockName)} · ${this._esc(lockMac)} · v${this._esc(version)} · ${users.length} managed user${users.length===1?"":"s"}</div>
+      <div class="sub">${this._esc(lockName)} · ${this._esc(lockMac)} · v${this._esc(version)} · ${activeUsers.length} active user${activeUsers.length===1?"":"s"} · ${slotsUsed} slot${slotsUsed===1?"":"s"} used${inactiveUsers.length ? ` · ${inactiveUsers.length} expired/inactive` : ""}</div>
       ${this._candidates().length > 1 && !this.config?.entity ? `<div><label>Lock</label><select id="um-lock">${this._candidates().map(([, s]) => `<option value="${this._esc(s.attributes?.lock_mac || "")}" ${String(s.attributes?.lock_mac || "").toLowerCase() === String(lockMac).toLowerCase() ? "selected" : ""}>${this._esc(s.attributes?.lock_name || s.attributes?.lock_mac || "TTLock")} (${this._esc(s.attributes?.lock_mac || "")})</option>`).join("")}</select></div>` : ""}
       ${!loaded ? `<div class="warning">Lock connection not loaded yet. Press “Verify connection” — it will try again.</div>` : ""}
       ${ready ? `<div class="ok">Admin ready — no passcode to enter. The PIN field below is the <b>new user's</b> PIN. If adding a user fails, press “Verify connection” first (usually Bluetooth range).</div>` : `<div class="warning">Admin is not ready for this lock, so users cannot be added. This lock needs an admin key from the TTLock account.</div>`}
       ${statusBits ? `<div class="small">${this._esc(statusBits)}</div>` : ""}
       ${lastError ? `<div class="error">Last error: ${this._esc(lastError)}</div>` : ""}
+      ${pendingCount ? `<div class="warning">${pendingCount} expired PIN${pendingCount===1?"":"s"} pending cleanup. Deleting/randomising is retried automatically every 15 minutes, on refresh, and before adding a user — usually it just needs the lock in Bluetooth range.</div>` : ""}
       <div class="actions"><button id="um-test" ${ready?"":"disabled"}>Verify connection</button><button class="secondary" id="um-refresh" ${ready?"":"disabled"}>Refresh users</button></div>
-      <div class="section">Add a new user</div><div class="small">Creates a keypad PIN on the selected lock. Permanent = always works. Temporary = only between the start and end times.</div><div class="grid">
+      <div class="section">Add a new user</div><div class="small">Creates a keypad PIN on the selected lock. Permanent = always works. Temporary = only between the start and end times; expired temporary PINs are deleted automatically (or overwritten with a random 9-digit dummy PIN if the lock refuses the delete — a dummy/inactive user stays in the same slot; the dummy PIN is discarded (never stored/shown) and the next user reuses the slot number with a new PIN).</div><div class="grid">
         <div><label>User name</label><input id="um-name" placeholder="Guest Room 1" value="${this._esc(this._form.name)}"></div>
         <div><label>New user's PIN (4–9 digits)</label><div style="display:flex;gap:6px"><input id="um-pin" type="${this._showPin ? "text" : "password"}" inputmode="numeric" autocomplete="new-password" maxlength="9" placeholder="••••••" value="${this._esc(this._form.pin)}" style="flex:1"><button type="button" class="secondary" id="um-show-pin" aria-label="${this._showPin ? "Hide PIN" : "Show PIN"}" aria-pressed="${this._showPin}">${this._showPin ? "Hide" : "Show"}</button></div></div>
         <div><label>Access</label><select id="um-type"><option value="permanent" ${this._form.type==="permanent"?"selected":""}>Permanent</option><option value="temporary" ${this._form.type==="temporary"?"selected":""}>Temporary</option></select></div>
@@ -118,7 +145,8 @@ class TTLockUserManagerCard extends HTMLElement {
       </div>
       <div class="actions"><button id="um-add" ${ready?"":"disabled"}>Add user to lock</button></div>
       <div class="msg">${this._esc(this._message || "")}</div>
-      <div class="section">Users on this lock</div>${rows || `<div class="small">No users added from here yet. PINs created in the TTLock app are not shown.</div>`}
+      <div class="section">Users on this lock</div>${rows || `<div class="small">No active users. PINs created in the TTLock app are not shown.</div>`}
+      ${inactiveUsers.length ? `<div class="section">Expired &amp; inactive (${inactiveUsers.length})</div><div class="actions"><button class="secondary" id="um-toggle-inactive">${this._showInactive ? "Hide" : "Show"} expired/inactive</button></div>${this._showInactive ? inactiveRows : ""}` : ""}
     </div></ha-card>`;
 
     this.querySelector("#um-lock")?.addEventListener("change", (ev) => { this._captureForm(); this._selectedMac = ev.target.value; this._message = ""; this._lastStateKey = null; this._render(); });
@@ -141,16 +169,17 @@ class TTLockUserManagerCard extends HTMLElement {
     this.querySelector("#um-show-pin")?.addEventListener("click", () => { this._captureForm(); this._showPin = !this._showPin; this._render(); this.querySelector("#um-pin")?.focus(); });
     this.querySelector("#um-generate")?.addEventListener("click", () => { const r=new Uint32Array(1); crypto.getRandomValues(r); this._form.pin=String(100000+(r[0]%900000)); const el=this.querySelector("#um-pin"); if(el) el.value=this._form.pin; });
     this.querySelector("#um-test")?.addEventListener("click", async()=>{ await this._call("test_admin", {lock_mac:lockMac}, "Connection verified: Bluetooth and admin OK."); });
-    this.querySelector("#um-refresh")?.addEventListener("click", async()=>{ await this._call("refresh_users", {lock_mac:lockMac}, "Users refreshed from the lock."); });
+    this.querySelector("#um-refresh")?.addEventListener("click", async()=>{ await this._call("refresh_users", {lock_mac:lockMac}, "Users refreshed from the lock (expired PINs cleaned up)."); });
     this.querySelector("#um-add")?.addEventListener("click", async()=>{
       const name=this.querySelector("#um-name")?.value?.trim()||""; const pin=this.querySelector("#um-pin")?.value?.trim()||""; const access=this.querySelector("#um-type")?.value||"permanent"; const start=this.querySelector("#um-start")?.value||""; const end=this.querySelector("#um-end")?.value||"";
       if(!name||!/^[0-9]{4,9}$/.test(pin)){this._message="Enter a name and a 4–9 digit PIN.";this._render();return;} if(access==="temporary"&&(!start||!end)){this._message="Temporary users require both start and end.";this._render();return;}
       await this._call("add_user",{lock_mac:lockMac,name,pin,access_type:access,...(access==="temporary"?{start,end}:{})},"User added.");
     });
+    this.querySelector("#um-toggle-inactive")?.addEventListener("click", () => { this._captureForm(); this._showInactive = !this._showInactive; this._render(); });
     this.querySelectorAll(".del").forEach(btn=>btn.addEventListener("click",async()=>{if(!confirm(`Delete ${btn.dataset.name||"this user"} from the lock?`))return;await this._call("delete_user",{lock_mac:lockMac,user_id:btn.dataset.id},"User deleted.");}));
   }
 
-  async _call(service,data,success){try{this._message="Working…";this._render();await this._hass.callService("ttlock_ble",service,data);this._message=success;if(service==="add_user"){this._form.name="";this._form.pin="";}}catch(err){this._message=`Error: ${err?.message||err}`;}this._render();}
+  async _call(service,data,success){try{this._message="Working…";this._render();const res=await this._hass.callService("ttlock_ble",service,data,{},true,true);this._message=res?.response?.message||success;if(service==="add_user"){this._form.name="";this._form.pin="";}}catch(err){this._message=`Error: ${err?.message||err}`;}this._render();}
 }
 if(!customElements.get("ttlock-user-manager-card"))customElements.define("ttlock-user-manager-card",TTLockUserManagerCard);
 window.customCards=window.customCards||[];window.customCards.push({type:"ttlock-user-manager-card",name:"TTLock Users & Locks",description:"Add, verify and delete keypad PIN users on your TTLock locks."});

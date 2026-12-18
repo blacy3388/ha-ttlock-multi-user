@@ -1,13 +1,19 @@
 # Upstream tracking
 
 Base: roquerodrigo/ha-ttlock-ble **3.13.2** (MIT). This fork:
-**3.17.0** (3.14.0 was the single-lock merge draft, never released;
+**3.18.0** (3.14.0 was the single-lock merge draft, never released;
 3.15.0 adds multi-lock; 3.15.1 fixes misleading admin-authorization
 error messages and caps simultaneous BLE connect attempts;
 3.16.0 renames the integration to TTLock BLE+USERS+MULTILOCK and
 adds Configure-menu Add-user / Verify-connection fields;
 3.17.0 adds the admin-only "TTLock Users" sidebar panel and clearer
-wording in the Configure menu and card).
+wording in the Configure menu and card; 3.18.0 adds temporary-PIN
+expiry cleanup: expired PINs are deleted properly, or overwritten in
+place with a crypto-random 9-digit dummy PIN when the lock refuses
+the delete (dummy/inactive user in the same slot; dummy PIN discarded,
+never stored/logged, slot number reused for the next guest;
+same fallback for permanent deletes); pending cleanup retries every
+15 minutes, on refresh, and before adding a user).
 
 Policy: upstream files we don't need to change stay byte-identical;
 our feature lives in new files where possible, so upstream releases
@@ -21,7 +27,7 @@ merge cleanly.
 | `custom_components/ttlock_ble/const.py` | user-management constants |
 | `custom_components/ttlock_ble/manifest.json` | version, documentation/issue_tracker → this repo |
 | `custom_components/ttlock_ble/sensor.py` | managed-users sensor per managed lock |
-| `custom_components/ttlock_ble/connection.py` | strict `async_add_passcode`/`async_delete_passcode` wrappers |
+| `custom_components/ttlock_ble/connection.py` | strict `async_add_passcode`/`async_delete_passcode`/`async_modify_passcode` wrappers |
 | `custom_components/ttlock_ble/data/runtime.py` | `user_managers` dict on runtime_data |
 | `custom_components/ttlock_ble/ttlock-users-panel.js` | new: sidebar panel + card UI served by the integration |
 | `custom_components/ttlock_ble/options_flow.py` | Configure menu: Add new user / Verify connection / Settings |
@@ -33,6 +39,7 @@ merge cleanly.
 - `custom_components/ttlock_ble/user_services.py`
 - `custom_components/ttlock_ble/user_store.py`
 - `custom_components/ttlock_ble/user_slots.py`
+- `custom_components/ttlock_ble/user_expiry.py`
 - `custom_components/ttlock_ble/managed_users_sensor.py`
 - `custom_components/ttlock_ble/migration.py`
 - `custom_components/ttlock_ble/services.yaml`
