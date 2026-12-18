@@ -3,7 +3,7 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "Set up TTLock BLE",
+        "title": "Set up TTLock BLE+USERS+MULTILOCK",
         "description": "Choose how this Home Assistant gets the keys for your locks.",
         "menu_options": {
           "cloud": "Sign in to a TTLock account",
@@ -11,7 +11,7 @@
         }
       },
       "bluetooth_confirm": {
-        "title": "Set up TTLock BLE",
+        "title": "Set up TTLock BLE+USERS+MULTILOCK",
         "description": "**{name}** was found over Bluetooth. Its address and protocol header are already known; what is still missing are its keys, which live either in a TTLock account or in whatever provisioned the lock locally.",
         "menu_options": {
           "cloud": "Sign in to a TTLock account",
@@ -19,7 +19,7 @@
         }
       },
       "cloud": {
-        "title": "Set up TTLock BLE",
+        "title": "Set up TTLock BLE+USERS+MULTILOCK",
         "description": "Enter your TTLock cloud credentials. They are used once to download the per-lock keys; after that, lock/unlock runs offline over Bluetooth.",
         "data": {
           "username": "Email",
@@ -54,7 +54,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Re-authenticate TTLock BLE",
+        "title": "Re-authenticate TTLock BLE+USERS+MULTILOCK",
         "description": "Your credentials are no longer valid. Enter the updated credentials.",
         "data": {
           "username": "Email",
@@ -62,7 +62,7 @@
         }
       },
       "reconfigure": {
-        "title": "Reconfigure TTLock BLE",
+        "title": "Reconfigure TTLock BLE+USERS+MULTILOCK",
         "description": "Update the credentials for this entry. Keys will be re-synced from the cloud.",
         "data": {
           "username": "Email",
@@ -110,15 +110,52 @@
   "options": {
     "step": {
       "init": {
-        "title": "TTLock BLE options",
+        "title": "TTLock BLE+USERS+MULTILOCK",
+        "description": "Add a keypad user, verify a lock connection, or change settings.",
+        "menu_options": {
+          "add_user": "Add new user",
+          "verify_connection": "Verify connection",
+          "settings": "Settings"
+        }
+      },
+      "add_user": {
+        "title": "Add new user",
+        "description": "Add a named PIN user to a lock. The PIN is sent to the lock over Bluetooth and is not stored in these options. {error}",
+        "data": {
+          "lock_mac": "Lock",
+          "name": "Name",
+          "pin": "PIN (4-9 digits)",
+          "access_type": "Access type",
+          "start": "Start (temporary only)",
+          "end": "End (temporary only)"
+        }
+      },
+      "verify_connection": {
+        "title": "Verify connection",
+        "description": "Check Bluetooth reachability and admin authorisation for a lock, and refresh its managed users. {error}",
+        "data": {
+          "lock_mac": "Lock"
+        }
+      },
+      "settings": {
+        "title": "Settings",
         "description": "Behaviour for this entry.",
         "data": {
           "permanent_connection": "Permanent connection"
         },
         "data_description": {
-          "permanent_connection": "Hold a BLE session open and reopen it the moment it drops. Off, the lock is connected to only to run a command or to read records it says it has; state and battery come from its advertisements, which cost no session at all. On, commands answer immediately, at the cost of the lock's battery."
+          "permanent_connection": "Hold a BLE session open and reopen it the moment it drops. Off, the lock is connected to only to run a command or to read records it says it has; state and battery come from its advertisements, which cost no session at all. On, commands answer immediately, at the cost of the lock's battery. At guesthouse scale leave this off unless every floor has enough connectable Bluetooth proxies."
         }
       }
+    },
+    "error": {
+      "add_user_failed": "Could not add the user. See the message above.",
+      "verify_failed": "Connection check failed. See the message above."
+    },
+    "abort": {
+      "no_managed_locks": "No lock on this account has user management (an admin key is required).",
+      "add_user_success": "User {name} added to {lock} (slot {slot}). Try the PIN on the keypad.",
+      "verify_success": "{lock} verified: Bluetooth and admin OK, {users} managed user(s), {passcodes} passcode(s) on the lock, admin source: {admin_source}."
     }
   },
   "entity": {

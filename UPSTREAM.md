@@ -1,10 +1,11 @@
 # Upstream tracking
 
 Base: roquerodrigo/ha-ttlock-ble **3.13.2** (MIT). This fork:
-**3.15.1** (3.14.0 was the single-lock merge draft, never released;
+**3.16.0** (3.14.0 was the single-lock merge draft, never released;
 3.15.0 adds multi-lock; 3.15.1 fixes misleading admin-authorization
-error messages for non-auth lock errors such as duplicate PIN, and
-caps simultaneous BLE connect attempts for 100-lock scale).
+error messages and caps simultaneous BLE connect attempts;
+3.16.0 renames the integration to TTLock BLE+USERS+MULTILOCK and
+adds Configure-menu Add-user / Verify-connection fields).
 
 Policy: upstream files we don't need to change stay byte-identical;
 our feature lives in new files where possible, so upstream releases
@@ -20,6 +21,8 @@ merge cleanly.
 | `custom_components/ttlock_ble/sensor.py` | managed-users sensor per managed lock |
 | `custom_components/ttlock_ble/connection.py` | strict `async_add_passcode`/`async_delete_passcode` wrappers |
 | `custom_components/ttlock_ble/data/runtime.py` | `user_managers` dict on runtime_data |
+| `custom_components/ttlock_ble/options_flow.py` | Configure menu: Add new user / Verify connection / Settings |
+| `custom_components/ttlock_ble/translations/en.json` | new name + Configure-menu strings (he/pt-BR fall back for new strings) |
 
 ## New files (ours)
 
@@ -43,7 +46,7 @@ byte-identical to 3.13.2.
 2. Run `./apply-overlay.sh <checkout>` — copies the changed+new files
    above over it (`overlay/` mirrors those paths).
 3. Review `git diff` in the checkout: if upstream changed any of the
-   six changed files, re-apply our hunks by hand instead of taking the
+   changed files, re-apply our hunks by hand instead of taking the
    overlay copy wholesale.
 4. Bump `manifest.json` version (keep ahead of upstream, e.g.
    upstream 3.14.x → fork 3.15.x+), update this file's base version.

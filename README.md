@@ -1,4 +1,4 @@
-# TTLock BLE Multi-User
+# TTLock BLE+USERS+MULTILOCK
 
 Home Assistant integration for TTLock smart locks over Bluetooth, with
 **multi-lock keypad user management** built in: create, revoke and
@@ -21,6 +21,17 @@ how upstream releases are merged.
 Unofficial: not affiliated with TTLock / Sciener.
 
 ## User management
+
+Inside the app: **Settings → Devices & services →
+TTLock BLE+USERS+MULTILOCK → Configure** gives you:
+
+- **Add new user** — lock selector, name, PIN (4-9 digits) and
+  permanent/temporary access fields;
+- **Verify connection** — pick a lock and check Bluetooth reachability
+  + admin authorisation, refreshing its managed users;
+- **Settings** — the entry options (permanent connection).
+
+The same operations are also available as services:
 
 Every lock whose key is an admin key carrying its admin passcode gets:
 
@@ -57,8 +68,8 @@ Notes:
 
 1. HACS → ⋮ → Custom repositories → add
    `blacy3388/ha-ttlock-multi-user`, type **Integration**.
-2. Install **TTLock BLE Multi-User**, restart Home Assistant.
-3. Settings → Devices & services → Add integration → **TTLock BLE**,
+2. Install **TTLock BLE+USERS+MULTILOCK**, restart Home Assistant.
+3. Settings → Devices & services → Add integration → **TTLock BLE+USERS+MULTILOCK**,
    sign in to your TTLock account (every lock on the account is added)
    or add a lock manually with its key.
 

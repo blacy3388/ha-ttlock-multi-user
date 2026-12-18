@@ -91,6 +91,13 @@ def _registry(hass: "HomeAssistant") -> dict[str, "TTLockUserManager"]:
     return hass.data.setdefault(_REGISTRY_KEY, {})
 
 
+def get_user_managers(
+    hass: "HomeAssistant",
+) -> dict[str, "TTLockUserManager"]:
+    """All locks with user management, keyed by MAC (options flow)."""
+    return dict(_registry(hass))
+
+
 def _mac_from_device(hass: "HomeAssistant", device_id: str) -> str | None:
     device = dr.async_get(hass).async_get(device_id)
     if device is None:
