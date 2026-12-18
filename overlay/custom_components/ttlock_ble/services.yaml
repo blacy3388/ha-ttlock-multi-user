@@ -1,0 +1,154 @@
+add_user:
+  name: Add TTLock user
+  description: Create a named keypad PIN directly on the configured TTLock over BLE.
+  fields:
+    lock_mac:
+      name: Lock MAC
+      description: Target lock. Optional only when exactly one lock has user management.
+      selector:
+        text:
+    entity_id:
+      name: Lock entity
+      description: Alternative to lock_mac; a lock or managed-users sensor entity of the target lock. Required (or lock_mac/device_id) when several locks have user management.
+      selector:
+        entity:
+          integration: ttlock_ble
+    device_id:
+      name: Lock device
+      description: Alternative to lock_mac; the target lock's device.
+      selector:
+        device:
+          integration: ttlock_ble
+    name:
+      name: Name
+      required: true
+      selector:
+        text:
+    pin:
+      name: PIN
+      description: 4 to 9 digits. Stored in Home Assistant local storage so it can be revoked later.
+      required: true
+      selector:
+        text:
+          type: password
+    access_type:
+      name: Access type
+      required: true
+      default: permanent
+      selector:
+        select:
+          options:
+            - label: Permanent
+              value: permanent
+            - label: Temporary
+              value: temporary
+    start:
+      name: Start
+      description: Required for temporary users; interpreted in lock/Home Assistant local time.
+      selector:
+        datetime:
+    end:
+      name: End
+      description: Required for temporary users; interpreted in lock/Home Assistant local time.
+      selector:
+        datetime:
+    slot:
+      name: Slot
+      description: Optional stable numeric user slot (SREX user_id); lowest free slot is used when omitted.
+      selector:
+        number:
+          min: 1
+          mode: box
+
+delete_user:
+  name: Delete TTLock user
+  description: Revoke one PIN created by this manager.
+  fields:
+    lock_mac:
+      name: Lock MAC
+      description: Target lock. Optional only when exactly one lock has user management.
+      selector:
+        text:
+    entity_id:
+      name: Lock entity
+      description: Alternative to lock_mac; a lock or managed-users sensor entity of the target lock. Required (or lock_mac/device_id) when several locks have user management.
+      selector:
+        entity:
+          integration: ttlock_ble
+    device_id:
+      name: Lock device
+      description: Alternative to lock_mac; the target lock's device.
+      selector:
+        device:
+          integration: ttlock_ble
+    user_id:
+      name: User ID
+      required: true
+      selector:
+        text:
+
+refresh_users:
+  name: Refresh TTLock users
+  description: Read the lock's visible passcode list and verify managed users.
+  fields:
+    lock_mac:
+      name: Lock MAC
+      description: Target lock. Optional only when exactly one lock has user management.
+      selector:
+        text:
+    entity_id:
+      name: Lock entity
+      description: Alternative to lock_mac; a lock or managed-users sensor entity of the target lock. Required (or lock_mac/device_id) when several locks have user management.
+      selector:
+        entity:
+          integration: ttlock_ble
+    device_id:
+      name: Lock device
+      description: Alternative to lock_mac; the target lock's device.
+      selector:
+        device:
+          integration: ttlock_ble
+
+delete_all_managed_users:
+  name: Delete all managed TTLock users
+  description: Delete only users created by this manager. Unknown/app-created PINs are not intentionally wiped.
+  fields:
+    lock_mac:
+      name: Lock MAC
+      description: Target lock. Optional only when exactly one lock has user management.
+      selector:
+        text:
+    entity_id:
+      name: Lock entity
+      description: Alternative to lock_mac; a lock or managed-users sensor entity of the target lock. Required (or lock_mac/device_id) when several locks have user management.
+      selector:
+        entity:
+          integration: ttlock_ble
+    device_id:
+      name: Lock device
+      description: Alternative to lock_mac; the target lock's device.
+      selector:
+        device:
+          integration: ttlock_ble
+
+test_admin:
+  name: Test TTLock BLE + admin
+  description: Open an active BLE connection and perform an admin-gated passcode read. Useful before creating users.
+  fields:
+    lock_mac:
+      name: Lock MAC
+      description: Target lock. Optional only when exactly one lock has user management.
+      selector:
+        text:
+    entity_id:
+      name: Lock entity
+      description: Alternative to lock_mac; a lock or managed-users sensor entity of the target lock. Required (or lock_mac/device_id) when several locks have user management.
+      selector:
+        entity:
+          integration: ttlock_ble
+    device_id:
+      name: Lock device
+      description: Alternative to lock_mac; the target lock's device.
+      selector:
+        device:
+          integration: ttlock_ble

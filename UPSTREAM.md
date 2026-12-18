@@ -1,0 +1,55 @@
+# Upstream tracking
+
+Base: roquerodrigo/ha-ttlock-ble **3.13.2** (MIT). This fork:
+**3.15.0** (3.14.0 was the single-lock merge draft, never released;
+3.15.0 adds multi-lock).
+
+Policy: upstream files we don't need to change stay byte-identical;
+our feature lives in new files where possible, so upstream releases
+merge cleanly.
+
+## Changed upstream files (exact list)
+
+| File | Why |
+|---|---|
+| `custom_components/ttlock_ble/__init__.py` | migration call, per-lock user managers, service register/unregister |
+| `custom_components/ttlock_ble/const.py` | user-management constants |
+| `custom_components/ttlock_ble/manifest.json` | version, documentation/issue_tracker → this repo |
+| `custom_components/ttlock_ble/sensor.py` | managed-users sensor per managed lock |
+| `custom_components/ttlock_ble/connection.py` | strict `async_add_passcode`/`async_delete_passcode` wrappers |
+| `custom_components/ttlock_ble/data/runtime.py` | `user_managers` dict on runtime_data |
+
+## New files (ours)
+
+- `custom_components/ttlock_ble/user_manager.py`
+- `custom_components/ttlock_ble/user_services.py`
+- `custom_components/ttlock_ble/user_store.py`
+- `custom_components/ttlock_ble/user_slots.py`
+- `custom_components/ttlock_ble/managed_users_sensor.py`
+- `custom_components/ttlock_ble/migration.py`
+- `custom_components/ttlock_ble/services.yaml`
+- `www/ttlock-user-manager-card.js`
+- `hacs.json`, `README.md`, `LICENSE`, `UPSTREAM.md`,
+  `apply-overlay.sh`, `overlay/`
+
+Everything else under `custom_components/ttlock_ble/` is upstream,
+byte-identical to 3.13.2.
+
+## Merging a new upstream release
+
+1. Clone/fetch upstream at the new tag into a scratch checkout.
+2. Run `./apply-overlay.sh <checkout>` — copies the changed+new files
+   above over it (`overlay/` mirrors those paths).
+3. Review `git diff` in the checkout: if upstream changed any of the
+   six changed files, re-apply our hunks by hand instead of taking the
+   overlay copy wholesale.
+4. Bump `manifest.json` version (keep ahead of upstream, e.g.
+   upstream 3.14.x → fork 3.15.x+), update this file's base version.
+5. Run tests (`tests/test_multilock.py`, slot tests), py_compile,
+   node --check the card.
+6. Copy the result into this repo, commit, tag a release; HACS custom
+   repository users get the update.
+
+Update path: this repo (blacy3388/ha-ttlock-multi-user) installed via
+HACS custom repository. Do not also install upstream ha-ttlock-ble —
+same domain `ttlock_ble`; they would overwrite each other.

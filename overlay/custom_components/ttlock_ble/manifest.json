@@ -1,0 +1,24 @@
+{
+  "domain": "ttlock_ble",
+  "name": "TTLock BLE",
+  "bluetooth": [
+    {
+      "connectable": false,
+      "manufacturer_id": 773
+    }
+  ],
+  "codeowners": [
+    "@roquerodrigo"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "bluetooth"
+  ],
+  "documentation": "https://github.com/blacy3388/ha-ttlock-multi-user",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/blacy3388/ha-ttlock-multi-user/issues",
+  "requirements": [
+    "ttlock-ble==0.3.7"
+  ],
+  "version": "3.15.0"
+}
