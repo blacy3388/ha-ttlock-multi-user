@@ -69,6 +69,40 @@ delete, if you want a fallback) the old integration entry.
 Requirements: Home Assistant 2026.12.2+, Bluetooth adapter or ESPHome
 Bluetooth proxy in range of the locks.
 
+## Capacity and multi-floor (guesthouse) setups
+
+Designed for at least **10 managed PIN users per lock** (no artificial
+cap in this integration; the lock firmware's own passcode limit is the
+ceiling) and up to **100 TTLock devices** across locations. Each lock
+gets its own user manager, Managed users sensor, records and numeric
+slots, keyed by lock MAC in one shared store. Simultaneous BLE connect
+attempts are capped process-wide (4) so restarts don't storm your
+Bluetooth proxies; commands to each lock are serialised per lock.
+
+Locks do not need to be near the Home Assistant host. Connections go
+through the Home Assistant Bluetooth stack, which routes each lock to
+the best **connectable** scanner that can reach it — nothing is pinned
+to a local adapter. Recommended guesthouse layout:
+
+- One **ESPHome Bluetooth proxy with active (connectable) connections
+  enabled** per floor (or per few rooms), placed near the locks on
+  that floor, on wired Ethernet or strong Wi-Fi. Passive-only proxies
+  can see advertisements but cannot run user-management commands.
+- ESPHome proxies support only a few simultaneous active connections
+  each (typically 3), so spread locks across proxies; a proxy per
+  floor is the right granularity.
+- Name each lock by floor/room in the TTLock app / Home Assistant
+  device registry and assign HA areas per floor, so the card's lock
+  selector and service targeting (`lock_mac` / `entity_id` /
+  `device_id`) stay unambiguous at 100 locks.
+- **Permanent connection** is an entry-wide option that holds a BLE
+  session to every lock and polls state every 2 seconds. At guesthouse
+  scale leave it **off** unless you have enough proxies: locks are
+  then contacted on demand (commands, user management) and via
+  advertisements, which is far gentler on proxies and lock batteries.
+  With it on, each lock permanently occupies one proxy connection
+  slot.
+
 ## License
 
 MIT — see `LICENSE`. Upstream copyright retained.

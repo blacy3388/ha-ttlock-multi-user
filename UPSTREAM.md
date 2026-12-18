@@ -1,8 +1,10 @@
 # Upstream tracking
 
 Base: roquerodrigo/ha-ttlock-ble **3.13.2** (MIT). This fork:
-**3.15.0** (3.14.0 was the single-lock merge draft, never released;
-3.15.0 adds multi-lock).
+**3.15.1** (3.14.0 was the single-lock merge draft, never released;
+3.15.0 adds multi-lock; 3.15.1 fixes misleading admin-authorization
+error messages for non-auth lock errors such as duplicate PIN, and
+caps simultaneous BLE connect attempts for 100-lock scale).
 
 Policy: upstream files we don't need to change stay byte-identical;
 our feature lives in new files where possible, so upstream releases

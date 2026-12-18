@@ -61,6 +61,15 @@ PERMANENT_STATE_REFRESH_SECONDS = 2.0
 # next poll.
 MAX_LOG_ENTRIES_PER_FETCH = 25
 
+# Multi-lock scale (guesthouse: up to ~100 locks across floors/proxies):
+# cap simultaneous BLE *connect attempts* process-wide so a restart or a
+# proxy coming back does not storm every Bluetooth proxy/adapter at once.
+# Established sessions are not limited by this; per-lock commands still
+# serialise on each connection's own lock. ESPHome proxies typically
+# allow only a few active connections each, so keep this small.
+MAX_CONCURRENT_BLE_CONNECTS = 4
+_CONNECT_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_BLE_CONNECTS)
+
 
 def event_signal(mac: str) -> str:
     """Dispatcher signal that carries `LockEvent`s for `mac`."""
@@ -565,7 +574,8 @@ class TtlockBleConnection:
         client.add_event_listener(self._on_event)
         started_at = time.monotonic()
         try:
-            await client.connect()
+            async with _CONNECT_SEMAPHORE:
+                await client.connect()
         except Exception as exc:  # noqa: BLE001
             # `TTLockError` alone is not enough: the SDK's connect path
             # leaves `start_notify` unwrapped, so bleak raises a plain

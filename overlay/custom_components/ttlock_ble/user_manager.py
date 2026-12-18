@@ -131,8 +131,9 @@ class TTLockUserManager:
             # returns None; that is a failed admin test, not an empty list.
             self._last_error = (
                 "Admin test failed: the lock did not return its passcode list. "
-                "Check the Admin Passcode, Bluetooth range, and that the TTLock "
-                "BLE key is the owner/admin key."
+                "This is usually Bluetooth range/proxy reachability — check the "
+                "lock is in range of a connectable Bluetooth proxy/adapter and "
+                "retry before changing any passcode."
             )
             await self._notify()
             raise HomeAssistantError(self._last_error)
@@ -275,7 +276,9 @@ class TTLockUserManager:
         if entries is None:
             self._last_error = (
                 "Refresh failed: the lock did not return its passcode list. "
-                "Check the Admin Passcode and Bluetooth range."
+                "This is usually Bluetooth range/proxy reachability — check the "
+                "lock is in range of a connectable Bluetooth proxy/adapter and "
+                "retry. Do not change the Admin Passcode for this error."
             )
             await self._notify()
             raise HomeAssistantError(self._last_error)
@@ -397,7 +400,47 @@ class TTLockUserManager:
                 "BLE connection could not complete. Move the Bluetooth adapter/proxy closer, "
                 "close the TTLock phone app, and try again."
             )
-        if "admin" in low or "authorize" in low or "password" in low:
+        # Map the lock's own error codes first: only genuine admin-auth
+        # failures may mention the Admin Passcode. A duplicate PIN
+        # (LOCK_PASSWORD_EXIST) previously matched "password" and wrongly
+        # told the user to reconfigure a working setup.
+        if "password_exist" in low or "already exists" in low:
+            return (
+                "That PIN already exists on the lock, so it was not added again. "
+                "Pick a different PIN for this user. The admin passcode is fine — "
+                f"do not change it. ({text})"
+            )
+        if "password_not_exist" in low or "not exist" in low:
+            return (
+                "That PIN is not on the lock anymore, so there was nothing to change. "
+                f"Refresh the user list to resync. ({text})"
+            )
+        if "password_length_invalid" in low:
+            return f"That PIN length is not accepted by the lock. Use 4–9 digits. ({text})"
+        if "no_free_memory" in low:
+            return f"The lock has no free memory for another PIN. Delete an old user first. ({text})"
+        if "duplicate_data" in low or "record_already_exist" in low:
+            return f"That entry already exists on the lock, so nothing was changed. ({text})"
+        if "low_battery" in low or "no_power" in low:
+            return f"The lock battery is too low for this command. Charge/replace it and retry. ({text})"
+        if "is_in_setting_mode" in low or "is_in_no_setting_mode" in low:
+            return f"The lock is in the wrong mode for this command right now. Wait a moment and retry. ({text})"
+        if "frozen" in low:
+            return f"The lock is temporarily frozen after failed attempts. Wait and retry. ({text})"
+        if "user_time_expired" in low or "user_time_ineffective" in low:
+            return f"The lock rejected the PIN validity dates. Check the start/end times and retry. ({text})"
+        if "invalid_param" in low or "invalid_command" in low or "operate_failed" in low:
+            return f"The lock refused that command as invalid. Nothing was changed. ({text})"
+        if (
+            "admin_check_error" in low
+            or "no_permission" in low
+            or "not_exist_admin" in low
+            or "user_not_login" in low
+            or "key_flag_invalid" in low
+            or "key_invalid" in low
+            or "admin" in low
+            or "authorize" in low
+        ):
             return (
                 "The lock rejected admin authorization. Check the Admin Passcode in the TTLock "
                 f"app, then reconfigure the lock user management with the same digits. ({text})"
