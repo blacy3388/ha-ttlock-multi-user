@@ -7,6 +7,18 @@ PINs/passcodes are never logged or exposed. Adds stable numeric
 slots for SREX. Store key unchanged so existing managed users carry
 over without touching .storage.
 
+Slot pool (3.19.0): each lock has a managed slot pool (default 20,
+admin-set 10-50 in Configure -> Settings, stored per lock in entry
+options). New users fill the lowest available gap inside the pool
+(empty number or dummy-held number); a full pool is a plain error
+("slot pool full, increase pool") raised before anything is written
+to the lock. Existing users above the pool are untouched. Dummy PIN
+rotation is scheduled weekly and tracked per record (last_rotated /
+rotation_due) but cannot be executed in place: the dummy PIN is
+discarded and the SDK modify call needs the old code (no passcode-id
+modify exists), so due dummies are reported, never replaced with new
+entries that would fill the lock. See user_expiry.py.
+
 Expiry cleanup (3.18.0): an expired temporary PIN stays on the lock
 until removed, so cleanup deletes it properly; if the lock refuses
 the delete, the same entry is overwritten with a crypto-random
@@ -35,6 +47,7 @@ discard is preferred.
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 import logging
@@ -60,7 +73,8 @@ from .user_expiry import (
     CLEANUP_PENDING,
     CLEANUP_RANDOMIZED,
     STATUS_ACTIVE,
-    choose_reusable,
+    dummy_rotation_status,
+    dummy_rotation_summary,
     generate_random_pin,
     is_expired,
     is_not_exist_error,
@@ -69,7 +83,14 @@ from .user_expiry import (
     record_status,
     status_counts as _status_counts,
 )
-from .user_slots import allocate_slot, backfill_slots, used_slots
+from .user_slots import (
+    allocate_slot,
+    backfill_slots,
+    clamp_slot_pool,
+    plan_next_slot,
+    pool_status,
+    used_slots,
+)
 from .user_store import async_get_managed_users_store
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,6 +104,7 @@ class TTLockUserManager:
         hass: HomeAssistant,
         connection: Any,
         admin_passcode: str | None = None,
+        slot_pool: Any = None,
     ) -> None:
         """Bind to one lock's ttlock_ble connection directly.
 
@@ -96,6 +118,17 @@ class TTLockUserManager:
         self._connection_obj = connection
         self.lock_mac = format_mac(connection.key.lockMac)
         self._admin_passcode = str(admin_passcode or "").strip()
+        # Managed slot pool for this lock (options, clamped 10-50).
+        self._slot_pool = clamp_slot_pool(slot_pool)
+        self._rotation_due_reported = -1
+        # Lock-state accuracy for sensor/inventory (sliding toggle):
+        # provider reads the coordinator snapshot (advertisements incl.
+        # auto-relock while disconnected, polls); push notes record
+        # bolt-stopped events/state reads while connected. Whichever
+        # was observed later wins; unknown stays unknown, never guessed.
+        self.lock_state_provider = None
+        self._noted_locked: bool | None = None
+        self._noted_locked_at: float = float("-inf")
         # Shared across all locks (one legacy store file, keyed per MAC);
         # mutations+saves happen under the store lock so locks cannot
         # clobber each other's records.
@@ -120,6 +153,13 @@ class TTLockUserManager:
             for record in self._records():
                 if is_randomized(record) and record.get("pin"):
                     record["pin"] = ""
+                    changed = True
+                # Dummy rotation baseline for pre-3.19.0 dummies.
+                if is_randomized(record) and not record.get("last_rotated"):
+                    record["last_rotated"] = (
+                        record.get("randomized_at")
+                        or record.get("created_at")
+                    )
                     changed = True
             if changed:
                 await self._shared.async_save_locked()
@@ -157,6 +197,7 @@ class TTLockUserManager:
         result: list[dict[str, Any]] = []
         for record in self._records():
             status = record_status(record, now)
+            rotation = dummy_rotation_status(record, now)
             pin = str(record.get("pin", ""))
             # Expired/pending/randomized PINs are never shown, not even
             # masked: a randomized PIN must stay unknown to everyone.
@@ -171,6 +212,11 @@ class TTLockUserManager:
                     "access_type": record["access_type"],
                     "start": record.get("start"),
                     "end": record.get("end"),
+                    # Folder logic (panel/SREX): same-day expired stays
+                    # in the main list, older moves to the collapsed
+                    # Expired/Overstayed section. end is always present
+                    # (None for permanent); expired_date mirrors it.
+                    "expired_date": record.get("end"),
                     "pin_masked": masked,
                     "status": status,
                     "expired": is_expired(record, now),
@@ -182,13 +228,85 @@ class TTLockUserManager:
                     "last_cleanup_attempt": record.get("last_cleanup_attempt"),
                     "verified": record.get("verified"),
                     "created_at": record.get("created_at"),
+                    "last_rotated": (
+                        rotation["last_rotated"] if rotation else None
+                    ),
+                    "next_rotation_due": (
+                        rotation["next_rotation_due"] if rotation else None
+                    ),
+                    "rotation_due": bool(
+                        rotation and rotation["rotation_due"]
+                    ),
                 }
             )
         return result
 
     def status_counts(self) -> dict[str, Any]:
         """Active/expired/pending/randomized counts + slots in use."""
-        return _status_counts(self._records(), self._now())
+        counts = _status_counts(self._records(), self._now())
+        counts.update(self.slot_pool_info())
+        counts["dummy_rotation"] = self.dummy_rotation()
+        return counts
+
+    @property
+    def slot_pool(self) -> int:
+        return self._slot_pool
+
+    def set_slot_pool(self, value: Any) -> int:
+        """Apply an admin pool change live (options flow persists it)."""
+        self._slot_pool = clamp_slot_pool(value)
+        return self._slot_pool
+
+    def slot_pool_info(self) -> dict[str, Any]:
+        """Pool accounting: pool size, occupied/free slots, full flag."""
+        info = pool_status(self._records(), self._slot_pool)
+        # status_counts' legacy slots_used lists every record slot;
+        # keep that key there and expose occupied slots separately.
+        info["occupied_slots"] = info.pop("slots_used")
+        return info
+
+    @property
+    def raw_lock_mac(self) -> str:
+        return str(self._connection_obj.key.lockMac)
+
+    def note_lock_state(self, locked: bool) -> None:
+        """Record a push/state-read bolt position (auto-relock incl.)."""
+        self._noted_locked = bool(locked)
+        self._noted_locked_at = time.monotonic()
+
+    def lock_state(self) -> dict[str, Any]:
+        """Freshest known bolt position for sensor/inventory UIs."""
+        locked: bool | None = None
+        observed_at: float | None = None
+        if self.lock_state_provider is not None:
+            try:
+                snap = self.lock_state_provider() or {}
+            except Exception:  # noqa: BLE001 - state must never break users
+                snap = {}
+            if snap.get("locked") is not None:
+                locked = bool(snap["locked"])
+                observed_at = snap.get("observed_at")
+        if self._noted_locked is not None and (
+            observed_at is None or self._noted_locked_at >= observed_at
+        ):
+            locked = self._noted_locked
+            observed_at = self._noted_locked_at
+        return {
+            "locked": locked,
+            "lock_state": (
+                "unknown" if locked is None
+                else "locked" if locked else "unlocked"
+            ),
+            "lock_state_age_seconds": (
+                None
+                if observed_at is None
+                else max(0, round(time.monotonic() - observed_at))
+            ),
+        }
+
+    def dummy_rotation(self) -> dict[str, Any]:
+        """Weekly dummy-rotation schedule/status (see user_expiry)."""
+        return dummy_rotation_summary(self._records(), self._now())
 
     def active_count(self) -> int:
         return self.status_counts()[STATUS_ACTIVE]
@@ -328,6 +446,8 @@ class TTLockUserManager:
                 record["randomized_at"] = dt_util.now().isoformat(
                     timespec="seconds"
                 )
+                # Dummy PIN just set = rotation baseline (weekly due).
+                record["last_rotated"] = record["randomized_at"]
                 record["cleanup_attempts"] = (
                     int(record.get("cleanup_attempts") or 0) + 1
                 )
@@ -389,7 +509,38 @@ class TTLockUserManager:
                     summary["pending_names"].append(
                         str(record.get("name") or record.get("id"))
                     )
+            # Weekly dummy rotation: due dummies cannot be rotated in
+            # place (dummy PIN discarded, modify needs the old code,
+            # no passcode-id modify), so they are reported here and
+            # via the sensor/panel on every cleanup pass instead of
+            # adding new dummy entries that would fill the lock.
+            rotation = dummy_rotation_summary(self._records(), now)
+            summary["dummy_rotation"] = rotation
+            summary["dummy_rotation_due"] = rotation["rotation_due_count"]
+            if rotation["rotation_due_count"]:
+                summary["messages"].append(
+                    f"{rotation['rotation_due_count']} dummy/inactive "
+                    "PIN(s) are due weekly rotation, but dummy PINs "
+                    "cannot be rotated in place (discarded, never "
+                    "stored; the lock modify call needs the old code). "
+                    "They stay unknown random 9-digit PINs; reusing "
+                    "their slot for a new user replaces the record."
+                )
             self._last_cleanup = summary
+            rotation_changed = (
+                rotation["rotation_due_count"]
+                != self._rotation_due_reported
+            )
+            self._rotation_due_reported = rotation["rotation_due_count"]
+            if rotation_changed and rotation["rotation_due_count"]:
+                _LOGGER.info(
+                    "TTLock dummy rotation due on %s: %d dummy PIN(s) "
+                    "past weekly rotation; in-place rotation not "
+                    "possible (dummy PIN discarded, no passcode-id "
+                    "modify), reporting only",
+                    self.lock_mac,
+                    rotation["rotation_due_count"],
+                )
             if candidates:
                 if summary["pending"]:
                     self._last_error = (
@@ -410,6 +561,9 @@ class TTLockUserManager:
                     summary["pending"],
                 )
                 await self._notify()
+            elif rotation_changed:
+                # Rotation due state flipped: refresh sensor/panel.
+                await self._notify()
             return summary
 
     async def _async_provision_pin(
@@ -420,18 +574,21 @@ class TTLockUserManager:
         pwd_type: KeyboardPwdType,
         start_wire: str,
         end_wire: str,
+        planned_slot: int,
+        dummy_record: dict[str, Any] | None,
     ) -> dict[str, Any]:
-        """Put `pin` on the lock as a new entry, reusing a dummy slot.
+        """Put `pin` on the lock as a new entry in the planned slot.
 
-        A dummy PIN is discarded after it is written (never stored),
-        so the dummy entry itself can never be modified or deleted:
-        it stays on the lock with its unknown random PIN, and only
-        its slot NUMBER is reused here. The dummy record is removed
-        by the caller only after the add succeeds, so a failed add
-        keeps the slot tracking intact.
+        The slot was planned by the pool logic (lowest available gap
+        inside the pool). A dummy PIN is discarded after it is
+        written (never stored), so the dummy entry itself can never
+        be modified or deleted: it stays on the lock with its unknown
+        random PIN, and only its slot NUMBER is reused here. The
+        dummy record is removed by the caller only after the add
+        succeeds, so a failed add keeps the slot tracking intact.
         Returns {"reused_slot", "dummy_record", "note"}.
         """
-        candidate = choose_reusable(self._records(), access_type)
+        candidate = dummy_record
         await self._call_client(
             self._connection(),
             "add_passcode",
@@ -505,12 +662,42 @@ class TTLockUserManager:
             for item in self._records()
         ):
             raise HomeAssistantError("That PIN is already managed for this lock")
+        # Slot pool: fill the lowest available gap inside the pool
+        # (empty number or dummy-held number). A full pool errors
+        # plainly BEFORE anything is written to the lock; existing
+        # users above the pool are untouched. An explicit slot from
+        # the caller (SREX) bypasses the pool cap.
+        if slot is not None:
+            planned_slot = allocate_slot(used_slots(self._records()), slot)
+            dummy_record = next(
+                (
+                    r
+                    for r in self._records()
+                    if is_randomized(r) and r.get("slot") == planned_slot
+                ),
+                None,
+            )
+        else:
+            plan = plan_next_slot(self._records(), self._slot_pool)
+            if plan is None:
+                info = self.slot_pool_info()
+                raise HomeAssistantError(
+                    f"Slot pool full: all {info['slot_pool']} managed "
+                    f"slots on this lock are in use "
+                    f"({info['slots_used_count']} occupied, 0 free). "
+                    "Increase the slot pool in Configure -> Settings "
+                    "(10-50) or delete a user first. Nothing was "
+                    "written to the lock."
+                )
+            planned_slot, dummy_record = plan
         provision = await self._async_provision_pin(
             pin=pin,
             access_type=access_type,
             pwd_type=pwd_type,
             start_wire=start_wire,
             end_wire=end_wire,
+            planned_slot=planned_slot,
+            dummy_record=dummy_record,
         )
 
         if provision["dummy_record"] is not None:
@@ -532,8 +719,7 @@ class TTLockUserManager:
         }
         async with self._shared.lock:
             record["slot"] = allocate_slot(
-                used_slots(self._records()),
-                slot if slot is not None else provision["reused_slot"],
+                used_slots(self._records()), planned_slot
             )
             self._data["users"].setdefault(self.lock_mac, []).append(record)
             self._last_error = None
@@ -541,6 +727,8 @@ class TTLockUserManager:
         await self._notify()
         result = {k: v for k, v in record.items() if k != "pin"}
         result["reused_slot"] = provision["reused_slot"]
+        result.update(self.slot_pool_info())
+        result["dummy_rotation"] = self.dummy_rotation()
         result["warning"] = provision["note"]
         result["cleanup"] = cleanup
         result["message"] = (

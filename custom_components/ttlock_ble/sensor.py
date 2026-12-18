@@ -81,7 +81,7 @@ async def async_setup_entry(
     )
     async_add_entities(
         [
-            TtlockBleManagedUsersSensor(manager)
+            TtlockBleManagedUsersSensor(manager, data.coordinator)
             for manager in data.user_managers.values()
         ]
     )

@@ -46,15 +46,41 @@ the HA config entry/secrets, never in the same store) to allow
 modifying/deleting the dummy entry itself; discard is preferred.
 If the lock is out of Bluetooth range the PIN shows as *pending
 cleanup* and is retried automatically. The sensor counts active
-users only; expired/pending/dummy entries are in its
-attributes and under "Expired & inactive" in the panel.
+users only; expired/pending/dummy entries are in its attributes.
+In the panel, a user who expired today stays in the main list in red
+("Expired · Not active"), pending cleanup stays red in the main list
+until cleaned, and from the next day expired users move into the
+collapsed "Expired / Overstayed" section with dummy/inactive users.
+
+Each lock has a **managed slot pool** (default 20 slots, admin-set
+10–50 per lock in Configure → Settings). New users fill the lowest
+available slot in the pool (empty number or dummy-held number);
+when the pool is full, adding fails with a plain "slot pool full"
+error before anything is written to the lock — increase the pool or
+delete a user. Existing users above the pool keep working. The
+sensor/panel Details show slots used/free/pool; lock passcode
+capacity is model dependent, commonly 150–250 passcodes; exact
+model capacity not confirmed.
+
+Dummy PIN rotation is scheduled weekly and tracked per dummy record
+(`last_rotated`, `rotation_due` in the sensor attributes), but it
+cannot be executed in place today: the dummy PIN is discarded
+(never stored) and the lock/SDK modify call identifies the entry by
+its old code — there is no passcode-id based modify. Due dummies
+are reported in the sensor/panel and on each cleanup pass instead
+of adding a new dummy entry every week, which would fill the
+lock's passcode memory. Reusing a dummy slot for a new user
+replaces the record. The managed-users sensor also carries the
+lock's current bolt state (`locked` / `lock_state`), refreshed on
+advertisements (auto-relock included), push events, and state
+reads, so inventory/toggle UIs stay accurate.
 
 The same fields are also under **Settings → Devices & services →
 TTLock BLE+USERS+MULTILOCK → Configure**:
 
 - **Add new user — create a keypad PIN on a lock**;
 - **Verify connection — test Bluetooth + admin for a lock**;
-- **Settings — connection options for this entry**.
+- **Settings — connection options and managed slot pool per lock**.
 
 The same operations are also available as services:
 

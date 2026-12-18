@@ -16,7 +16,7 @@ PIN values are never returned by the public helpers here.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import secrets
 from typing import Any, Callable
 
@@ -183,3 +183,96 @@ def is_already_exists_error(text: str) -> bool:
         or "credentialalreadyexists" in low
         or "already exists on the lock" in low
     )
+
+
+
+# --- Dummy PIN rotation scheduling (3.19.0) -------------------------
+# Dummy entries should ideally get a fresh random PIN weekly so a
+# dummy PIN can never be guessed/brute-forced over time. In-place
+# rotation is NOT possible with the current stack, verified against
+# connection.py: async_modify_passcode(code, new_code=...) wraps the
+# SDK's client.passcodes.modify(code, ...) which identifies the entry
+# by its OLD code. There is no keyboardPwdId/passcode-id based modify
+# or delete anywhere in the connection layer, and records store no
+# such id. The dummy PIN is deliberately discarded after writing
+# (never stored plain), so the entry cannot be modified later.
+# Adding a brand-new dummy entry every week instead would consume a
+# passcode place per dummy per week and fill the lock, so that is
+# explicitly not done. What is implemented: each dummy record tracks
+# last_rotated (when its dummy PIN was set), the weekly due date is
+# computed and surfaced (sensor/panel/public users), and every
+# cleanup pass re-evaluates due dummies and reports them. If a future
+# SDK/firmware exposes modify-by-id (or dummy PINs are stored
+# encrypted with the key outside the store file), rotation can then
+# run in the same cleanup pass and update last_rotated.
+# Risk note: a dummy PIN is crypto-random 9 digits (900M space) and
+# unknown to everyone, so weekly rotation is defence-in-depth, not a
+# fix for a known exposure.
+
+DUMMY_ROTATION_INTERVAL_DAYS = 7
+DUMMY_ROTATION_LIMITATION = (
+    "Dummy PINs cannot be rotated in place: the dummy PIN is "
+    "discarded (never stored) and the lock/SDK modify call needs the "
+    "old code — there is no passcode-id based modify. Weekly "
+    "rotation due dates are tracked and reported instead; adding a "
+    "new dummy entry every week would fill the lock's passcode "
+    "memory, so it is not done."
+)
+
+
+def dummy_last_rotated(record: dict[str, Any]) -> datetime | None:
+    """When the dummy PIN was last set (rotation baseline)."""
+    for field in ("last_rotated", "randomized_at", "created_at"):
+        parsed = parse_record_datetime(record.get(field))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def dummy_rotation_status(
+    record: dict[str, Any], now: datetime
+) -> dict[str, Any] | None:
+    """Weekly rotation schedule/status for a dummy record, else None."""
+    if not is_randomized(record):
+        return None
+    last = dummy_last_rotated(record)
+    due_at = (
+        last + timedelta(days=DUMMY_ROTATION_INTERVAL_DAYS)
+        if last is not None
+        else None
+    )
+    return {
+        "last_rotated": last.isoformat(timespec="seconds") if last else None,
+        "next_rotation_due": (
+            due_at.isoformat(timespec="seconds") if due_at else None
+        ),
+        "rotation_due": bool(
+            due_at is not None and due_at <= _naive_local(now)
+        ),
+        "rotation_interval_days": DUMMY_ROTATION_INTERVAL_DAYS,
+        "rotatable": False,
+        "rotation_limitation": DUMMY_ROTATION_LIMITATION,
+    }
+
+
+def dummy_rotation_summary(
+    records: list[dict[str, Any]], now: datetime
+) -> dict[str, Any]:
+    """Aggregate dummy rotation state for sensor/cleanup reporting."""
+    statuses = [
+        s
+        for r in records
+        if (s := dummy_rotation_status(r, now)) is not None
+    ]
+    due = [s for s in statuses if s["rotation_due"]]
+    upcoming = sorted(
+        s["next_rotation_due"] for s in statuses if s["next_rotation_due"]
+    )
+    return {
+        "dummy_count": len(statuses),
+        "rotation_interval_days": DUMMY_ROTATION_INTERVAL_DAYS,
+        "rotatable": False,
+        "rotation_due_count": len(due),
+        "next_rotation_due": upcoming[0] if upcoming else None,
+        "limitation": DUMMY_ROTATION_LIMITATION,
+    }

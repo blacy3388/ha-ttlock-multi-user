@@ -6,7 +6,9 @@ Configure menu inside the app:
   The PIN is never logged and never stored in entry options.
 - Verify connection: lock selector + admin/refresh check for the
   chosen lock, plain-language result.
-- Settings: the original entry options (permanent_connection).
+- Settings: the original entry options (permanent_connection) plus
+  the managed slot pool per lock (default 20, clamped 10-50, stored
+  in entry.options[user_managers][mac][slot_pool] and applied live).
 
 Add/verify finish without changing entry options, so no reload is
 triggered; changing permanent_connection reloads the entry as the
@@ -32,7 +34,12 @@ from .const import (
     ATTR_PIN,
     ATTR_START,
     CONF_PERMANENT_CONNECTION,
+    CONF_SLOT_POOL,
+    CONF_USER_MANAGERS,
+    SLOT_POOL_MAX,
+    SLOT_POOL_MIN,
 )
+from .user_slots import clamp_slot_pool
 from .user_services import get_user_managers
 
 CONF_LOCK = ATTR_LOCK_MAC
@@ -49,6 +56,39 @@ def _lock_options(managers: dict[str, Any]) -> list[selector.SelectOptionDict]:
 
 def _default_lock(managers: dict[str, Any]) -> str:
     return sorted(managers)[0]
+
+
+def slot_pool_field(mac: str) -> str:
+    """Settings form field name for one lock's slot pool."""
+    return f"{CONF_SLOT_POOL}_{mac.replace(':', '').lower()}"
+
+
+def apply_slot_pool_options(
+    options: dict[str, Any],
+    managers: dict[str, Any],
+    user_input: dict[str, Any],
+) -> dict[str, Any]:
+    """Return new entry options with per-lock slot pools applied.
+
+    Pure (unit-testable): preserves every other option and each
+    lock's existing user_managers keys (e.g. admin_passcode), clamps
+    each pool to 10-50, and applies the value live to the manager so
+    no reload is needed for a pool change.
+    """
+    new_options = dict(options)
+    user_managers = {
+        mac: dict(cfg or {})
+        for mac, cfg in (new_options.get(CONF_USER_MANAGERS) or {}).items()
+    }
+    for mac, manager in managers.items():
+        field = slot_pool_field(mac)
+        if field not in user_input:
+            continue
+        pool = clamp_slot_pool(user_input.get(field))
+        user_managers.setdefault(mac, {})[CONF_SLOT_POOL] = pool
+        manager.set_slot_pool(pool)
+    new_options[CONF_USER_MANAGERS] = user_managers
+    return new_options
 
 
 def validate_add_user_input(user_input: dict[str, Any]) -> str | None:
@@ -214,15 +254,20 @@ class TtlockBleOptionsFlow(OptionsFlow):
     async def async_step_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Original entry options."""
+        """Entry options: permanent connection + per-lock slot pool."""
         current = bool(
             self.config_entry.options.get(CONF_PERMANENT_CONNECTION, False)
         )
+        managers = self._managers()
         if user_input is not None:
             new_value = bool(user_input.get(CONF_PERMANENT_CONNECTION, False))
-            # Preserve every other option (incl. migrated user_managers)
-            # exactly as stored; only permanent_connection is edited here.
-            options = dict(self.config_entry.options)
+            # Preserve every other option (incl. migrated user_managers
+            # admin passcodes) exactly as stored; only
+            # permanent_connection and the slot pools are edited here.
+            # Pool changes apply live to the managers, no reload.
+            options = apply_slot_pool_options(
+                dict(self.config_entry.options), managers, user_input
+            )
             options[CONF_PERMANENT_CONNECTION] = new_value
             result = self.async_create_entry(title="", data=options)
             if new_value != current:
@@ -232,13 +277,25 @@ class TtlockBleOptionsFlow(OptionsFlow):
                     )
                 )
             return result
+        schema: dict[Any, Any] = {
+            probatio.Optional(
+                CONF_PERMANENT_CONNECTION, default=current
+            ): selector.BooleanSelector(),
+        }
+        for mac, manager in sorted(managers.items()):
+            schema[
+                probatio.Optional(
+                    slot_pool_field(mac), default=manager.slot_pool
+                )
+            ] = selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=SLOT_POOL_MIN,
+                    max=SLOT_POOL_MAX,
+                    step=1,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            )
         return self.async_show_form(
             step_id="settings",
-            data_schema=probatio.Schema(
-                {
-                    probatio.Optional(
-                        CONF_PERMANENT_CONNECTION, default=current
-                    ): selector.BooleanSelector(),
-                }
-            ),
+            data_schema=probatio.Schema(schema),
         )

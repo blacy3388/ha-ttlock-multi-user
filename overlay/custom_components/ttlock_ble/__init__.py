@@ -27,6 +27,7 @@ from .connection import TtlockBleConnection
 from .const import (
     CONF_ADMIN_PASSCODE,
     CONF_PERMANENT_CONNECTION,
+    CONF_SLOT_POOL,
     DOMAIN,
     EXPIRY_CLEANUP_INTERVAL_MINUTES,
     LOGGER,
@@ -91,7 +92,7 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
             config={
                 "_panel_custom": {
                     "name": "ttlock-users-panel",
-                    "module_url": f"{_FRONTEND_URL}/ttlock-users-panel.js?v=3.18.0",
+                    "module_url": f"{_FRONTEND_URL}/ttlock-users-panel.js?v=3.19.0",
                     "embed_iframe": False,
                     "trust_external": False,
                 }
@@ -248,8 +249,20 @@ async def async_setup_entry(
             hass,
             connection,
             admin_passcode=(migrated or {}).get(CONF_ADMIN_PASSCODE),
+            # Per-lock pool wins; top-level option is the fallback.
+            slot_pool=(migrated or {}).get(
+                CONF_SLOT_POOL, entry.options.get(CONF_SLOT_POOL)
+            ),
         )
         await manager.async_load()
+        # Sensor/inventory lock state: coordinator snapshot for this
+        # lock (advertisement auto-relock + polls), keyed by raw MAC.
+        def _lock_snapshot(
+            _coordinator=coordinator, _mac=mac
+        ) -> dict:
+            return (_coordinator.data or {}).get(_mac) or {}
+
+        manager.lock_state_provider = _lock_snapshot
         user_managers[formatted] = manager
     if user_managers:
         async_register_user_services(hass, entry.entry_id, user_managers)

@@ -36,7 +36,9 @@ _stub("homeassistant.helpers.selector", SelectOptionDict=dict,
       SelectSelectorMode=types.SimpleNamespace(DROPDOWN="dropdown"),
       TextSelector=_Any, TextSelectorConfig=_Any,
       TextSelectorType=types.SimpleNamespace(PASSWORD="password"),
-      DateTimeSelector=_Any, BooleanSelector=_Any)
+      DateTimeSelector=_Any, BooleanSelector=_Any,
+      NumberSelector=_Any, NumberSelectorConfig=_Any,
+      NumberSelectorMode=types.SimpleNamespace(BOX="box"))
 
 sys.path.insert(0, "custom_components")
 # Import the module file directly under a fake package to satisfy
@@ -49,6 +51,8 @@ _stub(
     ATTR_ACCESS_TYPE="access_type", ATTR_END="end",
     ATTR_LOCK_MAC="lock_mac", ATTR_NAME="name", ATTR_PIN="pin",
     ATTR_START="start", CONF_PERMANENT_CONNECTION="permanent_connection",
+    CONF_SLOT_POOL="slot_pool", CONF_USER_MANAGERS="user_managers",
+    SLOT_POOL_MAX=50, SLOT_POOL_MIN=10,
 )
 _stub("ttlock_ble.user_services", get_user_managers=lambda hass: {})
 
@@ -88,7 +92,36 @@ def test_temporary_requires_window():
                      "end": "2026-12-19T10:00:00"}) is None
 
 
+def test_apply_slot_pool_options_clamps_and_preserves():
+    class _Manager:
+        def __init__(self):
+            self.slot_pool = 20
+
+        def set_slot_pool(self, value):
+            self.slot_pool = value
+            return value
+
+    manager = _Manager()
+    mac = "aa:bb:cc:dd:ee:ff"
+    options = {
+        "permanent_connection": True,
+        "user_managers": {mac: {"admin_passcode": "keep-me"}},
+    }
+    field = options_flow.slot_pool_field(mac)
+    assert field == "slot_pool_aabbccddeeff"
+    new = options_flow.apply_slot_pool_options(
+        options, {mac: manager}, {field: 999})
+    assert new["user_managers"][mac]["slot_pool"] == 50  # clamped
+    assert new["user_managers"][mac]["admin_passcode"] == "keep-me"
+    assert new["permanent_connection"] is True
+    assert manager.slot_pool == 50  # applied live
+    new = options_flow.apply_slot_pool_options(
+        new, {mac: manager}, {field: 3})
+    assert new["user_managers"][mac]["slot_pool"] == 10  # clamped low
+
+
 if __name__ == "__main__":
+    test_apply_slot_pool_options_clamps_and_preserves()
     test_valid_permanent()
     test_pin_rules()
     test_name_required()

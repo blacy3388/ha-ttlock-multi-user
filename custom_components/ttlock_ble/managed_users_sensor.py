@@ -17,7 +17,10 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.helpers.device_registry import DeviceInfo, format_mac
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .const import DOMAIN, SIGNAL_USERS_UPDATED
+from ttlock_ble import LockState
+
+from .connection import event_signal, state_signal
+from .const import CAPACITY_NOTE, DOMAIN, SIGNAL_USERS_UPDATED
 
 
 class TtlockBleManagedUsersSensor(SensorEntity):
@@ -28,8 +31,11 @@ class TtlockBleManagedUsersSensor(SensorEntity):
     _attr_should_poll = False
     _attr_name = "Managed users"
 
-    def __init__(self, manager) -> None:
+    def __init__(self, manager, coordinator=None) -> None:
         self._manager = manager
+        self._coordinator = coordinator
+        self._last_locked: bool | None = None
+        self._lock_state_seen = False
         mac_compact = manager.lock_mac.replace(":", "").lower()
         self._attr_unique_id = f"ttlock_user_manager_{mac_compact}_managed_users"
 
@@ -46,7 +52,15 @@ class TtlockBleManagedUsersSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         counts = self._manager.status_counts()
+        lock_state = self._manager.lock_state()
         return {
+            # Accurate bolt position for inventory/sliding-toggle UIs:
+            # coordinator advertisements (auto-relock while
+            # disconnected) + push/state reads while connected,
+            # freshest observation wins, unknown never guessed.
+            "locked": lock_state["locked"],
+            "lock_state": lock_state["lock_state"],
+            "lock_state_age_seconds": lock_state["lock_state_age_seconds"],
             "ttlock_user_manager": True,  # card/SREX discovery compat
             "lock_mac": self._manager.lock_mac,
             "lock_name": self._manager.lock_alias(),
@@ -60,8 +74,21 @@ class TtlockBleManagedUsersSensor(SensorEntity):
             "randomized_count": counts["randomized"],
             "dummy_count": counts["randomized"],
             "total_managed": counts["total"],
-            "slots_used": counts["slots_used"],
-            "slots_used_count": len(counts["slots_used"]),
+            # Slot pool (3.19.0): occupied = real PIN records (active/
+            # expired/pending); free = reusable slots inside the pool
+            # (empty or dummy-held numbers). Legacy users above the
+            # pool count as used but never make slots_free negative.
+            "slot_pool": counts["slot_pool"],
+            "slots_used": counts["occupied_slots"],
+            "slots_used_count": counts["slots_used_count"],
+            "slots_free": counts["slots_free"],
+            "pool_full": counts["pool_full"],
+            "capacity_note": CAPACITY_NOTE,
+            # Weekly dummy rotation schedule/status; rotatable is
+            # False with the limitation spelled out (dummy PIN
+            # discarded, modify needs the old code, no id-based
+            # modify) so UIs can show it honestly.
+            "dummy_rotation": counts["dummy_rotation"],
             "last_cleanup": self._manager.last_cleanup(),
             "last_refresh": self._manager.last_refresh(),
             "last_error": self._manager.last_error(),
@@ -82,6 +109,45 @@ class TtlockBleManagedUsersSensor(SensorEntity):
                 self.hass, SIGNAL_USERS_UPDATED, self._handle_update
             )
         )
+        # Lock-state accuracy: refresh attributes the moment the bolt
+        # position changes (auto-relock included), not only when users
+        # change. Coordinator covers advertisements/polls; dispatcher
+        # signals cover push events + state reads while connected.
+        if self._coordinator is not None:
+            self.async_on_remove(
+                self._coordinator.async_add_listener(
+                    self._handle_lock_state_maybe_changed
+                )
+            )
+        raw_mac = self._manager.raw_lock_mac
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, event_signal(raw_mac), self._handle_lock_event
+            )
+        )
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, state_signal(raw_mac), self._handle_state_read
+            )
+        )
+
+    def _handle_lock_event(self, event) -> None:
+        raw = getattr(event, "lock_state", None)
+        if raw is not None:
+            self._manager.note_lock_state(raw == LockState.LOCKED)
+            self._handle_lock_state_maybe_changed()
+
+    def _handle_state_read(self, raw_state, _observed_at=None) -> None:
+        self._manager.note_lock_state(raw_state == LockState.LOCKED)
+        self._handle_lock_state_maybe_changed()
+
+    def _handle_lock_state_maybe_changed(self) -> None:
+        locked = self._manager.lock_state()["locked"]
+        if self._lock_state_seen and locked == self._last_locked:
+            return
+        self._lock_state_seen = True
+        self._last_locked = locked
+        self.hass.loop.call_soon_threadsafe(self.async_write_ha_state)
 
     def _handle_update(self, mac: str) -> None:
         if mac.lower() == self._manager.lock_mac.lower():

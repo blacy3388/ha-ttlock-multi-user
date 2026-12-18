@@ -115,7 +115,7 @@
         "menu_options": {
           "add_user": "Add new user — create a keypad PIN on a lock",
           "verify_connection": "Verify connection — test Bluetooth + admin for a lock",
-          "settings": "Settings — connection options for this entry"
+          "settings": "Settings — connection options and managed slot pool per lock"
         }
       },
       "add_user": {
@@ -139,7 +139,7 @@
       },
       "settings": {
         "title": "Settings",
-        "description": "Connection behaviour for this entry. You do not need this for adding users.",
+        "description": "Connection behaviour for this entry, plus the managed slot pool for each lock (slot_pool_<lock mac> fields, default 20, 10-50). New users fill the lowest free slot in the pool; when the pool is full, adding a user fails with 'slot pool full' until you increase the pool here or delete a user. Existing users above the pool keep working. Pool capacity is model dependent, commonly 150-250 passcodes; exact model capacity not confirmed.",
         "data": {
           "permanent_connection": "Permanent connection"
         },

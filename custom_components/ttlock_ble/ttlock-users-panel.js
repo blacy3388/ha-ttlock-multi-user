@@ -5,7 +5,7 @@ class TTLockUserManagerCard extends HTMLElement {
     // every state change, and re-rendering used to wipe typed input.
     this._form = { name: "", pin: "", type: "permanent", start: "", end: "" };
     this._showPin = false;
-    this._showInactive = false;
+    this._showExpiredFolder = false;
     this._lastStateKey = null;
     this._selectedMac = null;
   }
@@ -100,14 +100,37 @@ class TTLockUserManagerCard extends HTMLElement {
     const statusLabel = (u) => {
       const st = statusOf(u);
       if (st === "randomized") return u.access_type === "temporary" ? "Expired — dummy/inactive (dummy PIN set), slot reusable" : "Dummy/inactive (dummy PIN set), slot reusable";
-      if (st === "pending_cleanup") return "Pending cleanup — will retry automatically";
-      if (st === "expired") return "Expired — pending cleanup";
+      if (st === "pending_cleanup") return "Pending cleanup · Not active — will retry automatically";
+      if (st === "expired") return "Expired · Not active";
       return "Active";
     };
-    const activeUsers = users.filter(u => statusOf(u) === "active");
-    const inactiveUsers = users.filter(u => statusOf(u) !== "active");
-    const pendingCount = inactiveUsers.filter(u => ["expired","pending_cleanup"].includes(statusOf(u))).length;
-    const slotsUsed = Array.isArray(a.slots_used) ? a.slots_used.length : users.length;
+    // Folder logic (3.19.0): active + pending cleanup (red, until
+    // cleaned) + expired TODAY (red "Expired · Not active") stay in
+    // the main list. From the next day, expired users move into the
+    // collapsed "Expired / Overstayed" folder with dummy/inactive
+    // users, hidden from the main list.
+    const todayKey = new Date(nowMs).toDateString();
+    const endDayKey = (u) => {
+      const t = Date.parse(u.end || u.expired_date || "");
+      return Number.isNaN(t) ? null : new Date(t).toDateString();
+    };
+    const inFolder = (u) => {
+      const st = statusOf(u);
+      if (st === "randomized") return true;
+      if (st === "expired") {
+        const day = endDayKey(u);
+        return day !== null && day !== todayKey && Date.parse(u.end || u.expired_date) < nowMs;
+      }
+      return false;
+    };
+    const mainUsers = users.filter(u => !inFolder(u));
+    const folderUsers = users.filter(inFolder);
+    const pendingCount = users.filter(u => ["expired","pending_cleanup"].includes(statusOf(u)) && !inFolder(u)).length;
+    const slotPool = Number.isFinite(a.slot_pool) ? a.slot_pool : 20;
+    const slotsUsedCount = Number.isFinite(a.slots_used_count) ? a.slots_used_count : (Array.isArray(a.slots_used) ? a.slots_used.length : users.length);
+    const slotsFree = Number.isFinite(a.slots_free) ? a.slots_free : Math.max(0, slotPool - slotsUsedCount);
+    const capacityNote = a.capacity_note || "Model dependent, commonly 150-250 passcodes; exact model capacity not confirmed";
+    const rotation = a.dummy_rotation || {};
     const rowFor = (u) => {
       const st = statusOf(u);
       const period = u.access_type === "temporary"
@@ -117,17 +140,19 @@ class TTLockUserManagerCard extends HTMLElement {
       const pinBit = st === "active" && u.pin_masked ? `${this._esc(u.pin_masked)} · ` : "";
       const slotBit = u.slot ? `Slot ${this._esc(u.slot)} · ` : "";
       const delLabel = st === "randomized" ? "Forget dummy" : (st === "active" ? "Delete" : "Delete now");
-      return `<div class="user-row"><div class="grow"><div class="name">${this._esc(u.name)}</div><div class="small">${slotBit}${this._esc(statusLabel(u))}</div><div class="small">${pinBit}${this._esc(verified)}</div>${period}</div><button class="danger del" data-id="${this._esc(u.id)}" data-name="${this._esc(u.name)}">${delLabel}</button></div>`;
+      const alert = st === "expired" || st === "pending_cleanup";
+      const rotationBit = st === "randomized" && u.rotation_due ? `<div class="small">Weekly dummy rotation due — dummy PIN cannot be rotated in place (discarded, never stored); slot is reusable for the next user.</div>` : "";
+      return `<div class="user-row${alert ? " alert-row" : ""}"><div class="grow"><div class="name${alert ? " alert-text" : ""}">${this._esc(u.name)}</div><div class="small${alert ? " alert-text" : ""}">${slotBit}${this._esc(statusLabel(u))}</div><div class="small">${pinBit}${this._esc(verified)}</div>${period}${rotationBit}</div><button class="danger del" data-id="${this._esc(u.id)}" data-name="${this._esc(u.name)}">${delLabel}</button></div>`;
     };
-    const rows = activeUsers.map(rowFor).join("");
-    const inactiveRows = inactiveUsers.map(rowFor).join("");
+    const rows = mainUsers.map(rowFor).join("");
+    const folderRows = folderUsers.map(rowFor).join("");
 
     this.innerHTML = `<ha-card><style>
       .wrap{padding:16px}.title{font-size:22px;font-weight:600;margin-bottom:4px}.sub{opacity:.7;margin-bottom:14px}.ok,.warning,.error{padding:10px 12px;border-radius:10px;margin:10px 0}.ok{background:rgba(76,175,80,.15)}.warning{background:rgba(255,152,0,.15)}.error{background:rgba(244,67,54,.15)}
-      .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.full{grid-column:1/-1}label{display:block;font-size:12px;opacity:.75;margin:4px 0}input,select{box-sizing:border-box;width:100%;padding:10px;border-radius:9px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)}button{border:0;border-radius:9px;padding:10px 14px;cursor:pointer;background:var(--primary-color);color:var(--text-primary-color,#fff)}button:disabled{opacity:.45;cursor:not-allowed}button.secondary{background:var(--secondary-background-color);color:var(--primary-text-color)}button.danger{background:var(--error-color,#db4437);color:#fff}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.user-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--divider-color)}.grow{flex:1;min-width:0}.name{font-weight:600}.small{font-size:12px;opacity:.72;margin-top:3px}.section{font-size:16px;font-weight:600;margin-top:18px;margin-bottom:6px}.msg{margin-top:10px;font-size:13px}.hidden{display:none}.pad{padding:16px}
+      .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.full{grid-column:1/-1}label{display:block;font-size:12px;opacity:.75;margin:4px 0}input,select{box-sizing:border-box;width:100%;padding:10px;border-radius:9px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color)}button{border:0;border-radius:9px;padding:10px 14px;cursor:pointer;background:var(--primary-color);color:var(--text-primary-color,#fff)}button:disabled{opacity:.45;cursor:not-allowed}button.secondary{background:var(--secondary-background-color);color:var(--primary-text-color)}button.danger{background:var(--error-color,#db4437);color:#fff}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.user-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--divider-color)}.grow{flex:1;min-width:0}.name{font-weight:600}.small{font-size:12px;opacity:.72;margin-top:3px}.section{font-size:16px;font-weight:600;margin-top:18px;margin-bottom:6px}.msg{margin-top:10px;font-size:13px}.hidden{display:none}.pad{padding:16px}.alert-text{color:var(--error-color,#db4437);font-weight:600}.alert-row{border-left:3px solid var(--error-color,#db4437);padding-left:10px}
     </style><div class="wrap">
       <div class="title">${this._esc(this.config.title || "TTLock Users & Locks")}</div>
-      <div class="sub">${this._esc(lockName)} · ${this._esc(lockMac)} · v${this._esc(version)} · ${activeUsers.length} active user${activeUsers.length===1?"":"s"} · ${slotsUsed} slot${slotsUsed===1?"":"s"} used${inactiveUsers.length ? ` · ${inactiveUsers.length} expired/inactive` : ""}</div>
+      <div class="sub">${this._esc(lockName)} · ${this._esc(lockMac)} · v${this._esc(version)} · ${mainUsers.filter(u=>statusOf(u)==="active").length} active user${mainUsers.filter(u=>statusOf(u)==="active").length===1?"":"s"} · ${slotsUsedCount} of ${slotPool} slots used · ${slotsFree} free${folderUsers.length ? ` · ${folderUsers.length} expired/inactive` : ""}</div>
       ${this._candidates().length > 1 && !this.config?.entity ? `<div><label>Lock</label><select id="um-lock">${this._candidates().map(([, s]) => `<option value="${this._esc(s.attributes?.lock_mac || "")}" ${String(s.attributes?.lock_mac || "").toLowerCase() === String(lockMac).toLowerCase() ? "selected" : ""}>${this._esc(s.attributes?.lock_name || s.attributes?.lock_mac || "TTLock")} (${this._esc(s.attributes?.lock_mac || "")})</option>`).join("")}</select></div>` : ""}
       ${!loaded ? `<div class="warning">Lock connection not loaded yet. Press “Verify connection” — it will try again.</div>` : ""}
       ${ready ? `<div class="ok">Admin ready — no passcode to enter. The PIN field below is the <b>new user's</b> PIN. If adding a user fails, press “Verify connection” first (usually Bluetooth range).</div>` : `<div class="warning">Admin is not ready for this lock, so users cannot be added. This lock needs an admin key from the TTLock account.</div>`}
@@ -146,7 +171,11 @@ class TTLockUserManagerCard extends HTMLElement {
       <div class="actions"><button id="um-add" ${ready?"":"disabled"}>Add user to lock</button></div>
       <div class="msg">${this._esc(this._message || "")}</div>
       <div class="section">Users on this lock</div>${rows || `<div class="small">No active users. PINs created in the TTLock app are not shown.</div>`}
-      ${inactiveUsers.length ? `<div class="section">Expired &amp; inactive (${inactiveUsers.length})</div><div class="actions"><button class="secondary" id="um-toggle-inactive">${this._showInactive ? "Hide" : "Show"} expired/inactive</button></div>${this._showInactive ? inactiveRows : ""}` : ""}
+      ${folderUsers.length ? `<div class="section">Expired / Overstayed (${folderUsers.length})</div><div class="small">Expired before today and dummy/inactive users, hidden from the main list.</div><div class="actions"><button class="secondary" id="um-toggle-expired">${this._showExpiredFolder ? "Hide" : "Show"} expired/overstayed</button></div>${this._showExpiredFolder ? folderRows : ""}` : ""}
+      <div class="section">Details</div>
+      <div class="small">Slots: ${slotsUsedCount} used · ${slotsFree} free · pool ${slotPool} (admin setting, 10–50, in Configure → Settings). New users fill the lowest free slot; a full pool must be increased before adding more.</div>
+      <div class="small">Lock passcode capacity: ${this._esc(capacityNote)}.</div>
+      ${Number.isFinite(a.dummy_count) && a.dummy_count ? `<div class="small">Dummy/inactive: ${a.dummy_count}. Weekly dummy rotation is tracked${rotation.rotation_due_count ? ` — ${rotation.rotation_due_count} due` : ""}; dummy PINs cannot be rotated in place (discarded, never stored; the lock modify call needs the old code), so due dummies are reported here instead of adding new entries that would fill the lock.</div>` : ""}
     </div></ha-card>`;
 
     this.querySelector("#um-lock")?.addEventListener("change", (ev) => { this._captureForm(); this._selectedMac = ev.target.value; this._message = ""; this._lastStateKey = null; this._render(); });
@@ -175,7 +204,7 @@ class TTLockUserManagerCard extends HTMLElement {
       if(!name||!/^[0-9]{4,9}$/.test(pin)){this._message="Enter a name and a 4–9 digit PIN.";this._render();return;} if(access==="temporary"&&(!start||!end)){this._message="Temporary users require both start and end.";this._render();return;}
       await this._call("add_user",{lock_mac:lockMac,name,pin,access_type:access,...(access==="temporary"?{start,end}:{})},"User added.");
     });
-    this.querySelector("#um-toggle-inactive")?.addEventListener("click", () => { this._captureForm(); this._showInactive = !this._showInactive; this._render(); });
+    this.querySelector("#um-toggle-expired")?.addEventListener("click", () => { this._captureForm(); this._showExpiredFolder = !this._showExpiredFolder; this._render(); });
     this.querySelectorAll(".del").forEach(btn=>btn.addEventListener("click",async()=>{if(!confirm(`Delete ${btn.dataset.name||"this user"} from the lock?`))return;await this._call("delete_user",{lock_mac:lockMac,user_id:btn.dataset.id},"User deleted.");}));
   }
 

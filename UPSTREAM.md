@@ -1,7 +1,7 @@
 # Upstream tracking
 
 Base: roquerodrigo/ha-ttlock-ble **3.13.2** (MIT). This fork:
-**3.18.0** (3.14.0 was the single-lock merge draft, never released;
+**3.19.0** (3.14.0 was the single-lock merge draft, never released;
 3.15.0 adds multi-lock; 3.15.1 fixes misleading admin-authorization
 error messages and caps simultaneous BLE connect attempts;
 3.16.0 renames the integration to TTLock BLE+USERS+MULTILOCK and
@@ -13,7 +13,14 @@ place with a crypto-random 9-digit dummy PIN when the lock refuses
 the delete (dummy/inactive user in the same slot; dummy PIN discarded,
 never stored/logged, slot number reused for the next guest;
 same fallback for permanent deletes); pending cleanup retries every
-15 minutes, on refresh, and before adding a user).
+15 minutes, on refresh, and before adding a user; 3.19.0 adds the
+managed slot pool (default 20/lock, admin-set 10-50 in options,
+lowest-gap fill, plain pool-full error), weekly dummy-rotation
+due tracking/reporting (in-place rotation impossible: dummy PIN
+discarded and modify needs the old code, no passcode-id modify),
+expired-today vs Expired/Overstayed panel folders, and accurate
+locked/lock_state on the managed-users sensor refreshed on
+advertisements/push events/state reads).
 
 Policy: upstream files we don't need to change stay byte-identical;
 our feature lives in new files where possible, so upstream releases

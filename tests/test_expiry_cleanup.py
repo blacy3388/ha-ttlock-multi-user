@@ -1,4 +1,4 @@
-"""Offline expiry-cleanup tests (3.18.0): mocked lock, no real PINs.
+"""Offline expiry-cleanup tests (3.19.0): mocked lock, no real PINs.
 
 Run: python3 tests/test_expiry_cleanup.py   (also pytest-compatible)
 Stubs homeassistant + the ttlock_ble SDK so user_manager imports
@@ -368,13 +368,16 @@ def test_add_reuses_dummy_slot_number_as_new_entry():
             name="Next guest", pin="246810", **future_temp_kwargs()
         )
     )
-    # no modify/delete of the dummy (PIN discarded): plain new entry
+    # no modify/delete of the dummy (PIN discarded): plain new entry.
+    # 3.19.0 slot pool: lowest available gap (1) fills before the
+    # dummy-held slot (3), so the dummy record stays for later reuse.
     assert [c[0] for c in conn.calls] == ["add"]
-    assert result["slot"] == 3 and result["reused_slot"] == 3
-    assert "dummy entry stays on the lock" in result["message"]
+    assert result["slot"] == 1 and result["reused_slot"] is None
     users = manager.public_users()
-    assert len(users) == 1 and users[0]["status"] == "active"
-    assert users[0]["name"] == "Next guest" and users[0]["slot"] == 3
+    assert len(users) == 2
+    guest = [u for u in users if u["name"] == "Next guest"][0]
+    assert guest["status"] == "active" and guest["slot"] == 1
+    assert manager.status_counts()["randomized"] == 1
     # dummy entry remains on the lock, unknown; guest PIN added
     assert dummy_pin in conn.lock_pins and "246810" in conn.lock_pins
     assert dummy_pin not in json.dumps(manager._data)
@@ -391,7 +394,8 @@ def test_add_reuses_dummy_slot_number_type_mismatch():
         )
     )
     assert [c[0] for c in conn.calls] == ["add"]
-    assert result["slot"] == 4 and result["reused_slot"] == 4
+    # lowest gap (1) before dummy slot (4), per slot-pool rules
+    assert result["slot"] == 1 and result["reused_slot"] is None
     assert manager.active_count() == 1
     assert dummy_pin in conn.lock_pins  # dummy entry unreclaimable
 
@@ -460,21 +464,27 @@ def test_wiring_and_version():
     assert "async_track_time_interval" in init
     assert "EXPIRY_CLEANUP_INTERVAL_MINUTES" in init
     assert "entry.async_on_unload" in init
-    assert "ttlock-users-panel.js?v=3.18.0" in init
+    assert "ttlock-users-panel.js?v=3.19.0" in init
     conn_src = (PKG_DIR / "connection.py").read_text()
     assert "async def async_modify_passcode" in conn_src
     assert "client.passcodes.modify" in conn_src
     const = (PKG_DIR / "const.py").read_text()
-    assert 'USER_MANAGER_VERSION = "3.18.0"' in const
+    assert 'USER_MANAGER_VERSION = "3.19.0"' in const
     assert "EXPIRY_CLEANUP_INTERVAL_MINUTES = 15" in const
     manifest = json.loads((PKG_DIR / "manifest.json").read_text())
-    assert manifest["version"] == "3.18.0"
+    assert manifest["version"] == "3.19.0"
     sensor = (PKG_DIR / "managed_users_sensor.py").read_text()
     for needle in (
         "active_count",
         "expired_count",
         "pending_cleanup_count",
         "slots_used",
+        "slot_pool",
+        "slots_used_count",
+        "slots_free",
+        "capacity_note",
+        "dummy_rotation",
+        '"locked"',
     ):
         assert needle in sensor, needle
     services = (PKG_DIR / "user_services.py").read_text()
